@@ -111,6 +111,49 @@ Importing from an email or message:
     sample intakes when you're done; they are tagged "Sample".
 
 ------------------------------------------------------------
+BILLING
+------------------------------------------------------------
+Finance -> Billing. Every patient or client gets a billing account.
+  - New invoice: pick the patient, add lines (your price list gives
+    one-click lines), choose when it's due. Tick "Split into a payment
+    plan" for instalments (monthly, every 2 weeks or every 3 months).
+    "Invoice" on a patient case pre-fills the latest treatment.
+  - Record payment: card, cash, check, HSA/FSA, insurance or transfer.
+    Choose an invoice, or leave it on automatic and the money is applied
+    to that person's oldest open invoices. A minus amount is a refund.
+  - Tabs: Pending payments (due or overdue), Upcoming payments (future
+    due dates, e.g. instalments), Open accounts, Closed accounts,
+    Payments received and All invoices. The Billing menu item shows how
+    many invoices are overdue.
+  - Each account has a statement with a running balance (Print statement),
+    insurance/HSA notes and payment terms. Close an account once it's
+    settled; it moves to Closed accounts and can be reopened.
+  - Each invoice prints cleanly (Print / save PDF). Void keeps a record;
+    Delete removes it (only possible before payments are applied).
+  - Billing settings: practice address/phone/email for invoices, number
+    prefix, default terms, sales tax rate (only on lines marked taxable,
+    e.g. herbs) and your price list.
+  - The patient's record page shows their balance and recent invoices.
+
+------------------------------------------------------------
+PRACTICE TAXES
+------------------------------------------------------------
+Finance -> Practice taxes, one tax year at a time.
+  - Gross receipts (payments received, refunds subtracted), deductible
+    expenses and net profit, by quarter and by month.
+  - Quarterly estimated tax table using the US federal schedule (Apr 15,
+    Jun 15, Sep 15, Jan 15) with what you've recorded as paid.
+  - Expenses: add rent, supplies, herbs, insurance, CE, fees and so on
+    with a category; see totals by category.
+  - Tax payments: estimated income tax, sales tax, payroll or other.
+  - Set-aside rate: the % of net profit you put aside for taxes (ask
+    your accountant); the page shows how much is still to set aside.
+  - Tax profile: legal name, entity type, EIN, state IDs, accountant.
+  - Export for accountant: summary, income, expenses and tax payments as
+    spreadsheet (CSV) files.
+  These pages organise your records; they are not tax advice.
+
+------------------------------------------------------------
 YOUR DATA AND BACKUPS
 ------------------------------------------------------------
 Everything is in the  data  folder:

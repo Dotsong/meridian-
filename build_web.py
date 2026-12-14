@@ -101,6 +101,8 @@ def build_db(path):
                     (kind, a["name"], a.get("email", ""), a.get("phone", ""), (a.get("request_summary") or a.get("idea_summary"))[:300],
                      json.dumps(a, ensure_ascii=False), stamp(off, "14:40:00")))
 
+    build_billing(con, base, day, cid, pid)
+
     con.execute("CREATE TABLE demo_images (kind TEXT, rid INTEGER, query TEXT, wm_src TEXT, wm_meta TEXT, "
                 "wm_none INTEGER DEFAULT 0, user_data TEXT, PRIMARY KEY(kind, rid))")
     for r in con.execute("SELECT id, pinyin, common, pharmaceutical FROM herbs").fetchall():
@@ -109,6 +111,143 @@ def build_db(path):
     con.commit()
     con.execute("VACUUM")
     con.close()
+
+
+def build_billing(con, base, day, cid, pid):
+    """About a year of fictional billing and practice bookkeeping, so the Billing and
+    Practice taxes pages have something to show. Dates are relative to the build day
+    (the service worker moves them to the visitor's today)."""
+    import random
+    rnd = random.Random(11)
+    settings = {
+        "practice_address": "214 Elm Street, Suite 3\nSpringfield",
+        "practice_phone": "(555) 610-2200", "practice_email": "hello@willowpine.example.com",
+        "invoice_prefix": "WP", "payment_terms": "0", "sales_tax_rate": "6",
+        "billing_prices": "Initial consultation & acupuncture | 120 | n\nFollow-up acupuncture | 85 | n\nCupping or gua sha (add-on) | 25 | n\n"
+                          "Herbal formula, 1 week (granules) | 35 | y\nPackage: 6 follow-up treatments | 465 | n\nMissed appointment fee | 40 | n",
+        "invoice_footer": "Thank you! Card, cash, check and HSA/FSA cards accepted. Questions about your bill: (555) 610-2200.",
+        "tax_set_aside_pct": "25",
+        "tax_profile": json.dumps({"legal_name": "Willow & Pine Acupuncture LLC (demo)", "entity": "Single-member LLC", "fiscal_year": "Calendar year",
+                                   "ein": "00-0000000 (demo)", "state_id": "DEMO-123", "sales_permit": "ST-0000 (demo)", "accountant": "R. Patel, CPA (fictional)",
+                                   "accountant_email": "cpa@example.com", "notes": "Home office not claimed. Mileage: standard rate, log in the car."}),
+    }
+    for k, v in settings.items():
+        con.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, v))
+    n = [0]
+
+    def invoice(client, d, items, due=0, status="issued", project=None, notes=""):
+        n[0] += 1
+        sub = sum(round(q * p) for _, q, p, _ in items)
+        tax = round(sum(round(q * p) for _, q, p, t in items if t) * 0.06)
+        d0 = day(d)
+        num = f"WP-{d0[:4]}-{n[0]:04d}"
+        cur = con.execute("INSERT INTO invoices(number,client_id,bill_to,project_id,date,due_date,status,items,subtotal_cents,tax_cents,total_cents,notes) "
+                          "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (num, cid[client], client, project, d0, day(d + due), status,
+                           json.dumps([{"desc": a, "qty": q, "price_cents": p, "taxable": t} for a, q, p, t in items]), sub, tax, sub + tax, notes))
+        return cur.lastrowid, sub + tax
+
+    def pay(client, d, amount, method, inv=None, ref=""):
+        d = min(d, 0)
+        con.execute("INSERT INTO payments(client_id,payer,invoice_id,date,amount_cents,method,reference) VALUES (?,?,?,?,?,?,?)",
+                    (cid[client], client, inv, day(d), amount, method, ref))
+
+    FU, INIT, HERB, CUP = ("Follow-up acupuncture", 1, 8500, False), ("Initial consultation & acupuncture", 1, 12000, False), \
+        ("Herbal formula, 1 week (granules)", 1, 3500, True), ("Cupping or gua sha (add-on)", 1, 2500, False)
+    methods = ["card", "card", "card", "hsa_fsa", "cash", "check"]
+    # Treatment visits for the active cases: one invoice per visit, paid at the visit (or later)
+    visits = {
+        "Maya Thornton": ([-47, -40, -33, -26, -19, -12, -5], 0), "Ben Okafor": ([-28, -24, -14, -9, -2], 1),
+        "Elena Rossi": ([-42, -35, -28, -21, -14, -7], 2), "Grace Liu": ([-70, -63, -56, -49, -42], 4),
+    }
+    for name, (days_, proj) in visits.items():
+        for k, d in enumerate(days_):
+            items = [INIT if k == 0 else FU] + ([HERB] if name in ("Elena Rossi", "Grace Liu") and k % 2 == 0 else []) + ([CUP] if name == "Ben Okafor" and k % 2 else [])
+            iid, tot = invoice(name, d, items, project=pid[proj])
+            if name == "Ben Okafor" and d == -14:
+                continue                                    # left unpaid: shows as overdue
+            if name == "Maya Thornton" and d == -5:
+                pay(name, d, 5000, "card", iid, "Visa 4821")   # partly paid: balance due
+                continue
+            pay(name, d + (0 if rnd.random() < .8 else rnd.randint(1, 6)), tot, rnd.choice(methods), iid)
+    # Earlier patients over the past year, so the tax pages have a full year of income
+    for name in ("Maya Thornton", "Ben Okafor", "Elena Rossi", "Grace Liu"):
+        for d in range(-330, -75, rnd.randint(16, 26)):
+            items = [FU] + ([HERB] if rnd.random() < .35 else [])
+            iid, tot = invoice(name, d, items)
+            pay(name, d, tot, rnd.choice(methods), iid)
+    # A wider (fictional) patient base over the past year; some finished treatment and closed their accounts
+    extra = ["Aisha Rahman", "Carlos Mendes", "Hannah Kowal", "Jonah Pierce", "Lena Fischer", "Nina Alvarez",
+             "Omar Haddad", "Ruth Abernathy", "Sam Whitfield", "Tara Quinn", "Victor Lam", "Zoe Marchetti"]
+    for k, name in enumerate(extra):
+        start = -350 + rnd.randint(0, 200)
+        cur = con.execute("INSERT INTO clients(name,kind,email,phone,notes,created_at) VALUES (?,?,?,?,?,?)",
+                          (name, "patient", name.split()[0].lower() + "@example.com", f"(555) 7{k:02d}-{rnd.randint(1000, 9999)}",
+                           "Fictional demo patient.", day(start) + " 10:00:00"))
+        cid[name] = cur.lastrowid
+        finished = k % 4 == 3
+        end = min(-3, start + rnd.randint(60, 220)) if finished else -3
+        d, first = start, True
+        while d <= end:
+            items = [INIT if first else FU] + ([HERB] if rnd.random() < .3 else []) + ([CUP] if rnd.random() < .2 else [])
+            iid, tot = invoice(name, d, items)
+            pay(name, d, tot, rnd.choice(methods), iid)
+            first = False
+            d += rnd.choice([7, 7, 7, 14, 14, 21])
+        con.execute("INSERT INTO billing_accounts(client_id,status,opened_on,closed_on) VALUES (?,?,?,?)",
+                    (cid[name], "closed" if finished else "open", day(start), day(end + 5) if finished else ""))
+    # Payment plan: Elena's 6-treatment package in 3 monthly instalments (one paid, two upcoming)
+    for k in range(3):
+        d = -10 + 30 * k
+        iid, tot = invoice("Elena Rossi", d, [(f"Instalment {k + 1} of 3: Package: 6 follow-up treatments", 1, 15500, False)], project=pid[2],
+                           notes="Payment plan: 3 instalments totalling $465.00.")
+        if k == 0:
+            pay("Elena Rossi", d, tot, "card", iid, "Mastercard 1102")
+    # Walter Kim: first visit booked, invoice issued with 15-day terms (pending, not yet due)
+    invoice("Walter Kim", -1, [INIT], due=15, project=pid[3])
+    # Client work
+    iid, tot = invoice("Northside Yoga Collective", -6, [("Workshop 1: seasonal eating (90 min)", 1, 45000, False)], due=3, project=pid[5])
+    iid, tot = invoice("Northside Yoga Collective", -40, [("Deposit: quarterly wellness workshops", 1, 45000, False)], due=14, project=pid[5])
+    pay("Northside Yoga Collective", -31, tot, "transfer", iid, "ACH 55102")
+    iid, tot = invoice("Bright Path Tech", -5, [("Corporate wellness day: deposit (50%)", 1, 160000, False)], due=-1, project=pid[6])
+    invoice("Bright Path Tech", 9, [("Corporate wellness day: balance (50%)", 1, 160000, False)], due=14, project=pid[6])
+    iid, tot = invoice("Harbor Physio (partner)", -60, [("Shared workshop room hire", 1, 30000, False)], due=30, project=pid[9])
+    pay("Harbor Physio (partner)", -35, tot, "check", iid, "Check 1044")
+    # Accounts: open for everyone billed; Harbor Physio closed after the pilot
+    for name in ("Maya Thornton", "Ben Okafor", "Elena Rossi", "Walter Kim", "Grace Liu", "Northside Yoga Collective", "Bright Path Tech", "Harbor Physio (partner)"):
+        closed = name == "Harbor Physio (partner)"
+        con.execute("INSERT INTO billing_accounts(client_id,status,opened_on,closed_on,payment_terms,insurance,notes) VALUES (?,?,?,?,?,?,?)",
+                    (cid[name], "closed" if closed else "open", day(-330 if name in visits else -60), day(-30) if closed else "",
+                     "14" if name in ("Northside Yoga Collective", "Bright Path Tech") else "",
+                     {"Maya Thornton": "HSA card (Lively)", "Walter Kim": "Medicare: acupuncture covered for chronic low back pain only; self-pay for neuropathy"}.get(name, ""),
+                     "Pilot finished; account settled." if closed else ""))
+    # Practice expenses for the past year
+    def expense(d, vendor, cat, desc, cents, method="card"):
+        if d > 0:
+            return
+        con.execute("INSERT INTO expenses(date,vendor,category,description,amount_cents,method,deductible,receipt) VALUES (?,?,?,?,?,?,1,?)",
+                    (day(d), vendor, cat, desc, cents, method, "Receipts folder (demo)"))
+    for m in range(12):
+        d = -11 * 30 + m * 30
+        expense(d, "Elm St Properties", "Rent or lease", "Treatment room rent", 95000, "transfer")
+        expense(d + 3, "City Power & Light", "Utilities & phone", "Electricity and internet", 18500 + rnd.randint(-2000, 2500))
+        expense(d + 5, "Practice software (demo)", "Software & subscriptions", "Scheduling and email", 4500)
+        expense(d + 8, "Acu Supply Co.", "Clinical supplies (needles, linens, moxa)", "Needles, cotton, alcohol swabs", 9000 + rnd.randint(0, 6000))
+        if m % 2 == 0:
+            expense(d + 12, "Golden Mountain Herbs", "Herbs & products for resale", "Granule restock", 38000 + rnd.randint(0, 15000))
+        expense(d + 28, "Card processor", "Bank & card processing fees", "Monthly card fees", 6500 + rnd.randint(0, 3500))
+    expense(-300, "Practitioner Insurance Group", "Insurance (malpractice, business)", "Annual malpractice policy", 62000)
+    expense(-210, "State acupuncture board", "Licenses, dues & certification", "License renewal", 25000)
+    expense(-150, "Pacific College CE (demo)", "Continuing education", "Online CEU course: pediatric acupuncture", 39500)
+    expense(-95, "Local print shop", "Advertising & marketing", "Brochures and business cards", 21000)
+    expense(-60, "Massage table outlet", "Equipment", "Adjustable treatment table", 74900)
+    expense(-20, "Office store", "Office supplies", "Printer paper and toner", 8600)
+    # Estimated tax payments (the service worker re-dates the periods)
+    for d, amt in ((-243, 75000), (-182, 75000), (-90, 75000)):
+        con.execute("INSERT INTO tax_payments(date,tax_year,period,agency,kind,amount_cents,confirmation) VALUES (?,?,?,?,?,?,?)",
+                    (day(d), int(day(d)[:4]), "", "IRS", "estimated_income", amt, f"IRS-DEMO-{abs(d)}"))
+    con.execute("INSERT INTO tax_payments(date,tax_year,period,agency,kind,amount_cents,confirmation) VALUES (?,?,?,?,?,?,?)",
+                (day(-75), int(day(-75)[:4]), "", "State sales tax", "sales", 4200, "ST-DEMO-1"))
 
 
 def parse_samples():

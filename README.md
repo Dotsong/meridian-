@@ -19,6 +19,15 @@ no cloud, no accounts.
 - **Dashboard** - animated organ clock, weekly treatments chart, project status.
 - Light / dark theme, animations (respecting reduced-motion), daily backups.
 
+## Billing and practice taxes
+
+- **Billing**: a billing account per patient/client, invoices with a price list, sales tax on
+  taxable lines, payment plans, payments (applied to a chosen invoice or the oldest open ones),
+  pending/upcoming payments, open/closed accounts, printable invoices and statements.
+- **Practice taxes**: receipts, deductible expenses by category, net profit by quarter and month,
+  US federal estimated-tax schedule with recorded payments, tax profile and CSV exports for
+  your accountant. Record-keeping only, not tax advice.
+
 ## Intake import
 
 Intake inbox → *Import email, text or PDF* turns an email, text message, letter,

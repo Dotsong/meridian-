@@ -142,6 +142,65 @@ CREATE TABLE IF NOT EXISTS patterns (
 );
 
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+
+-- ---------- billing (amounts are whole cents) ----------
+CREATE TABLE IF NOT EXISTS billing_accounts (
+  id INTEGER PRIMARY KEY,
+  client_id INTEGER UNIQUE REFERENCES clients(id) ON DELETE CASCADE,
+  status TEXT DEFAULT 'open',           -- open | closed
+  opened_on TEXT, closed_on TEXT,
+  payment_terms TEXT DEFAULT '0',       -- days until due (0 = on receipt)
+  insurance TEXT,                       -- carrier / member id / HSA-FSA notes
+  notes TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS invoices (
+  id INTEGER PRIMARY KEY,
+  number TEXT,
+  client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+  bill_to TEXT,                         -- name kept even if the record is deleted
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  date TEXT, due_date TEXT,
+  status TEXT DEFAULT 'issued',         -- draft | issued | void (paid/overdue are worked out from payments)
+  items TEXT,                           -- JSON [{desc, qty, price_cents, taxable}]
+  subtotal_cents INTEGER DEFAULT 0, tax_cents INTEGER DEFAULT 0, total_cents INTEGER DEFAULT 0,
+  notes TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id INTEGER PRIMARY KEY,
+  client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+  payer TEXT,
+  invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+  date TEXT,
+  amount_cents INTEGER DEFAULT 0,       -- negative = refund
+  method TEXT,                          -- cash | card | check | hsa_fsa | insurance | transfer | other
+  reference TEXT, notes TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+-- ---------- practice taxes ----------
+CREATE TABLE IF NOT EXISTS expenses (
+  id INTEGER PRIMARY KEY,
+  date TEXT, vendor TEXT, category TEXT, description TEXT,
+  amount_cents INTEGER DEFAULT 0,
+  method TEXT, deductible INTEGER DEFAULT 1, receipt TEXT, notes TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS tax_payments (
+  id INTEGER PRIMARY KEY,
+  date TEXT, tax_year INTEGER, period TEXT,   -- Q1..Q4, Annual, or a month
+  agency TEXT,                                -- e.g. IRS, state department of revenue
+  kind TEXT,                                  -- estimated_income | sales | payroll | annual | other
+  amount_cents INTEGER DEFAULT 0,
+  confirmation TEXT, notes TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS ix_invoices_client ON invoices(client_id);
+CREATE INDEX IF NOT EXISTS ix_payments_client ON payments(client_id);
 """
 
 # Columns the API may write, per table. Anything else is ignored.
@@ -161,6 +220,13 @@ WRITABLE = {
                  "indications", "tongue", "pulse", "cautions", "notes"],
     "patterns": ["name", "organ", "category", "signs", "tongue", "pulse", "principle", "points",
                  "formulas", "notes"],
+    "billing_accounts": ["client_id", "status", "opened_on", "closed_on", "payment_terms", "insurance", "notes"],
+    "invoices": ["number", "client_id", "bill_to", "project_id", "date", "due_date", "status", "items",
+                 "subtotal_cents", "tax_cents", "total_cents", "notes"],
+    "payments": ["client_id", "payer", "invoice_id", "date", "amount_cents", "method", "reference", "notes"],
+    "expenses": ["date", "vendor", "category", "description", "amount_cents", "method", "deductible",
+                 "receipt", "notes"],
+    "tax_payments": ["date", "tax_year", "period", "agency", "kind", "amount_cents", "confirmation", "notes"],
 }
 SEARCH_COLS = {
     "clients": ["name", "email", "phone", "notes"],
@@ -170,6 +236,10 @@ SEARCH_COLS = {
     "herbs": ["pinyin", "hanzi", "common", "pharmaceutical", "category", "actions", "indications", "channels", "notes"],
     "formulas": ["pinyin", "hanzi", "english", "category", "ingredients", "actions", "indications", "notes"],
     "patterns": ["name", "organ", "signs", "principle", "points", "formulas", "notes"],
+    "invoices": ["number", "bill_to", "items", "notes"],
+    "payments": ["payer", "reference", "notes"],
+    "expenses": ["vendor", "category", "description", "notes"],
+    "tax_payments": ["agency", "period", "confirmation", "notes"],
 }
 ORDER = {
     "clients": "name COLLATE NOCASE",
@@ -181,7 +251,20 @@ ORDER = {
     "herbs": "category, pinyin",
     "formulas": "category, pinyin",
     "patterns": "organ, name",
+    "billing_accounts": "id",
+    "invoices": "date DESC, id DESC",
+    "payments": "date DESC, id DESC",
+    "expenses": "date DESC, id DESC",
+    "tax_payments": "date DESC, id DESC",
 }
+
+
+SETTING_KEYS = ("practice_name", "practitioner", "default_owner", "fetch_images",
+                # billing
+                "billing_prices", "sales_tax_rate", "payment_terms", "invoice_prefix", "practice_address",
+                "practice_phone", "practice_email", "invoice_footer",
+                # practice taxes
+                "tax_profile", "tax_set_aside_pct")
 
 
 def connect():
@@ -584,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {r["key"]: r["value"] for r in con.execute("SELECT * FROM settings")}
             if method == "PUT":
                 for k, v in self.read_json().items():
-                    if k in ("practice_name", "practitioner", "default_owner", "fetch_images"):
+                    if k in SETTING_KEYS:
                         con.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, str(v)))
                 return {"ok": True}
         if head == "backup":
@@ -675,7 +758,7 @@ class Handler(BaseHTTPRequestHandler):
                 like = f"%{word}%"
                 where.append("(" + " OR ".join(f"{c} LIKE ?" for c in SEARCH_COLS[table]) + ")")
                 args += [like] * len(SEARCH_COLS[table])
-        for key in ("status", "kind", "meridian", "category", "organ", "project_id", "client_id"):
+        for key in ("status", "kind", "meridian", "category", "organ", "project_id", "client_id", "invoice_id", "tax_year"):
             if key in q and q[key] != "" and key in WRITABLE[table]:
                 where.append(f"{key}=?")
                 args.append(q[key])

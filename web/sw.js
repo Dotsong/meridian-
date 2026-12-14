@@ -4,7 +4,7 @@
    their own copy of the fictional demo database, kept in this browser only. */
 importScripts("/vendor/sql-wasm.js");
 
-const DEMO_VERSION = "9b44157b254c";
+const DEMO_VERSION = "3eaf39b5f73d";
 const IDB_NAME = "meridiandesk-demo", IDB_STORE = "kv";
 
 self.addEventListener("install", () => self.skipWaiting());
@@ -51,12 +51,26 @@ async function freshDb() {
   if (days) {
     const s = (days > 0 ? "+" : "") + days + " days";
     const shift = { entries: ["date", "created_at"], tasks: ["due_date", "created_at"], projects: ["start_date", "due_date", "created_at", "updated_at"],
-      intakes: ["submitted_at"], clients: ["created_at"] };
+      intakes: ["submitted_at"], clients: ["created_at"], invoices: ["date", "due_date", "created_at"], payments: ["date", "created_at"],
+      expenses: ["date", "created_at"], billing_accounts: ["opened_on", "closed_on", "created_at"], tax_payments: ["date", "created_at"] };
     for (const [t, cols] of Object.entries(shift)) for (const c of cols) {
       const fn = /_at$/.test(c) ? "datetime" : "date";
       db.run(`UPDATE ${t} SET ${c}=${fn}(${c}, ?) WHERE ${c} IS NOT NULL AND ${c}!=''`, [s]);
     }
   }
+  // Demo tax payments: put the estimated-tax payments on the three most recent federal due dates,
+  // and give each row the period it pays for.
+  const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  const now = new Date(), y = now.getFullYear(), todayIso = iso(now);
+  const dues = [];
+  for (const yr of [y - 1, y]) dues.push([`${yr}-01-15`, yr - 1, "Q4"], [`${yr}-04-15`, yr, "Q1"], [`${yr}-06-15`, yr, "Q2"], [`${yr}-09-15`, yr, "Q3"]);
+  const past = dues.filter(([d]) => d < todayIso).sort((a, b) => b[0].localeCompare(a[0])).slice(0, 3).reverse();
+  all(db, "SELECT id FROM tax_payments WHERE kind='estimated_income' AND confirmation LIKE 'IRS-DEMO-%' ORDER BY date").forEach((r, k) => {
+    const p = past[k]; if (!p) return;
+    const paid = iso(new Date(new Date(p[0] + "T12:00").getTime() - 2 * 864e5));
+    db.run("UPDATE tax_payments SET date=?, tax_year=?, period=? WHERE id=?", [paid, p[1], p[2], r.id]);
+  });
+  db.run("UPDATE tax_payments SET tax_year=CAST(strftime('%Y', date) AS INTEGER), period='Q' || ((CAST(strftime('%m', date) AS INTEGER) + 2) / 3) WHERE period='' OR period IS NULL");
   db.run("DELETE FROM settings WHERE key='demo_base'");
   await persist(db);
   return db;
@@ -93,6 +107,11 @@ const WRITABLE = {
   herbs: ["pinyin", "hanzi", "common", "pharmaceutical", "category", "nature", "flavor", "channels", "actions", "indications", "dosage", "cautions", "notes"],
   formulas: ["pinyin", "hanzi", "english", "category", "source_text", "ingredients", "actions", "indications", "tongue", "pulse", "cautions", "notes"],
   patterns: ["name", "organ", "category", "signs", "tongue", "pulse", "principle", "points", "formulas", "notes"],
+  billing_accounts: ["client_id", "status", "opened_on", "closed_on", "payment_terms", "insurance", "notes"],
+  invoices: ["number", "client_id", "bill_to", "project_id", "date", "due_date", "status", "items", "subtotal_cents", "tax_cents", "total_cents", "notes"],
+  payments: ["client_id", "payer", "invoice_id", "date", "amount_cents", "method", "reference", "notes"],
+  expenses: ["date", "vendor", "category", "description", "amount_cents", "method", "deductible", "receipt", "notes"],
+  tax_payments: ["date", "tax_year", "period", "agency", "kind", "amount_cents", "confirmation", "notes"],
 };
 const SEARCH_COLS = {
   clients: ["name", "email", "phone", "notes"], projects: ["title", "description", "goals", "owner"],
@@ -101,9 +120,14 @@ const SEARCH_COLS = {
   herbs: ["pinyin", "hanzi", "common", "pharmaceutical", "category", "actions", "indications", "channels", "notes"],
   formulas: ["pinyin", "hanzi", "english", "category", "ingredients", "actions", "indications", "notes"],
   patterns: ["name", "organ", "signs", "principle", "points", "formulas", "notes"],
+  invoices: ["number", "bill_to", "items", "notes"], payments: ["payer", "reference", "notes"],
+  expenses: ["vendor", "category", "description", "notes"], tax_payments: ["agency", "period", "confirmation", "notes"],
 };
 const ORDER = { clients: "name COLLATE NOCASE", projects: "updated_at DESC", tasks: "status='done', sort, id", entries: "date DESC, id DESC",
-  intakes: "submitted_at DESC", points: "id", herbs: "category, pinyin", formulas: "category, pinyin", patterns: "organ, name" };
+  intakes: "submitted_at DESC", points: "id", herbs: "category, pinyin", formulas: "category, pinyin", patterns: "organ, name",
+  billing_accounts: "id", invoices: "date DESC, id DESC", payments: "date DESC, id DESC", expenses: "date DESC, id DESC", tax_payments: "date DESC, id DESC" };
+const SETTING_KEYS = ["practice_name", "practitioner", "default_owner", "fetch_images", "billing_prices", "sales_tax_rate", "payment_terms", "invoice_prefix",
+  "practice_address", "practice_phone", "practice_email", "invoice_footer", "tax_profile", "tax_set_aside_pct"];
 
 function clean(table, body) {
   const out = {};
@@ -128,7 +152,7 @@ function listRows(db, table, q) {
     where.push("(" + SEARCH_COLS[table].map((c) => `${c} LIKE ?`).join(" OR ") + ")");
     SEARCH_COLS[table].forEach(() => args.push(`%${word}%`));
   }
-  for (const key of ["status", "kind", "meridian", "category", "organ", "project_id", "client_id"])
+  for (const key of ["status", "kind", "meridian", "category", "organ", "project_id", "client_id", "invoice_id", "tax_year"])
     if (q[key] !== undefined && q[key] !== "" && WRITABLE[table].includes(key)) { where.push(`${key}=?`); args.push(q[key]); }
   let sql = `SELECT * FROM ${table}`, order = ORDER[table];
   if (table === "projects") {
@@ -249,7 +273,7 @@ function api(db, method, parts, q, body) {
   if (head === "settings") {
     if (method === "GET") return Object.fromEntries(all(db, "SELECT * FROM settings").map((r) => [r.key, r.value]));
     if (method === "PUT") {
-      for (const [k, v] of Object.entries(body)) if (["practice_name", "practitioner", "default_owner", "fetch_images"].includes(k))
+      for (const [k, v] of Object.entries(body)) if (SETTING_KEYS.includes(k))
         db.run("INSERT OR REPLACE INTO settings VALUES (?,?)", [k, String(v)]);
       return { ok: true };
     }

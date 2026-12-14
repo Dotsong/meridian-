@@ -156,6 +156,12 @@ async function route() {
       case "projects": parts[1] ? await projectDetail(+parts[1], parts[2] || "overview") : await projectsView(); break;
       case "clients": parts[1] ? await clientDetail(+parts[1]) : await clientsView(); break;
       case "library": await libraryView(parts[1] || "points", parts[2] ? +parts[2] : null); break;
+      case "billing":
+        if (parts[1] === "account" && parts[2]) await billingAccountView(+parts[2]);
+        else if (parts[1] === "invoice" && parts[2]) await invoiceView(+parts[2]);
+        else await billingView(parts[1] || "pending");
+        break;
+      case "taxes": await taxesView(parts[1]); break;
       case "settings": await settingsView(); break;
       case "diagnose": await diagnoseView(parts[1] ? +parts[1] : null); break;
       default: view().innerHTML = `<p>Page not found.</p>`;
@@ -187,6 +193,7 @@ function restoreLibScroll(keep) {
 async function refreshBadge() {
   const d = await api("intakes?status=new&limit=500").catch(() => []);
   const b = $("#nb-intake"); b.hidden = !d.length; b.textContent = d.length;
+  if (typeof refreshBillingBadge === "function") refreshBillingBadge();
 }
 
 /* ---------------- dashboard ---------------- */
@@ -371,9 +378,14 @@ async function projectDetail(id, tab) {
       ${p.client_name ? `<a href="#/clients/${p.client_id}">${h(p.client_name)}</a>` : ""}
       ${p.owner ? `<span class="muted small">Owner: ${h(p.owner)}</span>` : ""}
       ${p.due_date ? `<span class="muted small">Due ${fmtDate(p.due_date)}</span>` : ""}</div></div>
-    <div class="row no-print"><button class="btn" id="edit">Edit</button><button class="btn" onclick="print()">Print</button><button class="btn danger" id="del">Delete</button></div></div>
+    <div class="row no-print">${p.client_id ? `<button class="btn" id="pinv">Invoice</button>` : ""}<button class="btn" id="edit">Edit</button><button class="btn" onclick="print()">Print</button><button class="btn danger" id="del">Delete</button></div></div>
   <div class="tabs">${tabs.map(([k, t]) => `<a href="#/projects/${id}/${k}" class="${tab === k ? "on" : ""}">${t}</a>`).join("")}</div>
   <div id="tab"></div>`;
+  if ($("#pinv")) $("#pinv").onclick = () => {
+    // pre-fill with the latest visit when it hasn't been billed yet
+    const last = p.entries.find((e) => e.kind === "treatment");
+    invoiceEditor({ clientId: p.client_id, projectId: p.id, prefillItems: last ? [{ desc: `Treatment ${fmtDate(last.date)}${last.techniques ? ` (${last.techniques})` : ""}`.slice(0, 120), qty: 1, price_cents: 0, taxable: false }] : undefined });
+  };
   $("#edit").onclick = async () => openModal({ title: "Edit project", fields: await projectFields(p), values: p,
     onSave: async (v) => { await api(`projects/${id}`, { method: "PUT", body: v }); route(); } });
   $("#del").onclick = async () => { if (confirmBox("Delete this project with all its tasks and log entries?")) { await api(`projects/${id}`, { method: "DELETE" }); location.hash = "#/projects"; } };
@@ -556,9 +568,11 @@ async function clientDetail(id) {
     <div class="row"><button class="btn primary" id="np">New project</button><button class="btn" id="ed">Edit</button><button class="btn danger" id="dl">Delete</button></div></div>
   <div class="grid g2"><div class="card"><h3>Details</h3><dl class="kv">${CLIENT_FIELDS.filter((f) => f.k !== "name" && f.k !== "kind" && c[f.k]).map((f) => `<dt>${f.label}</dt><dd>${h(f.k === "dob" ? fmtDate(c[f.k]) : c[f.k])}</dd>`).join("") || "<dd class='muted'>No details.</dd>"}</dl></div>
   <div><div class="card"><h3>Projects</h3>${projects.length ? `<ul class="list">${projects.map((p) => `<li>${pill("kind", p.kind)}<a class="grow" href="#/projects/${p.id}">${h(p.title)}</a>${pill("status", p.status)}</li>`).join("")}</ul>` : `<div class="empty">None yet.</div>`}</div>
-  <div class="card"><h3>Intake forms</h3>${intakes.length ? `<ul class="list">${intakes.map((i) => `<li><a href="#/intakes/${i.id}">${h(lab("kind", i.kind))} intake</a><span class="muted small">${fmtDate(i.submitted_at)}</span></li>`).join("")}</ul>` : `<div class="empty">None.</div>`}</div></div></div>`;
+  <div class="card"><h3>Intake forms</h3>${intakes.length ? `<ul class="list">${intakes.map((i) => `<li><a href="#/intakes/${i.id}">${h(lab("kind", i.kind))} intake</a><span class="muted small">${fmtDate(i.submitted_at)}</span></li>`).join("")}</ul>` : `<div class="empty">None.</div>`}</div>
+  <div id="client-billing"></div></div></div>`;
+  clientBillingCard(id, $("#client-billing")).catch((e) => console.error(e));
   $("#ed").onclick = () => openModal({ title: "Edit record", fields: CLIENT_FIELDS, values: c, onSave: async (v) => { await api(`clients/${id}`, { method: "PUT", body: v }); route(); } });
-  $("#dl").onclick = async () => { if (confirmBox("Delete this record? Projects stay but are unlinked.")) { await api(`clients/${id}`, { method: "DELETE" }); location.hash = "#/clients"; } };
+  $("#dl").onclick = async () => { if (confirmBox("Delete this record? Projects stay but are unlinked. Invoices and payments are kept under the person's name.")) { await api(`clients/${id}`, { method: "DELETE" }); location.hash = "#/clients"; } };
   $("#np").onclick = () => newProject({ client_id: id, kind: c.kind === "patient" ? "patient_case" : "client_project", title: c.kind === "patient" ? `${c.name} - ` : "" });
 }
 
@@ -688,6 +702,9 @@ async function settingsView() {
       <div class="row"><button class="btn primary" id="bk">Back up now</button><button class="btn" id="ex">Export everything (JSON)</button></div>
       <p class="small muted" style="word-break:break-all">Folder: ${h(b.folder)}</p>
       <ul class="list small">${b.files.slice(0, 8).map((f) => `<li>${h(f)}</li>`).join("")}</ul></div>
+    <div class="card"><h3>Billing &amp; taxes</h3>
+      <p class="small">Price list, invoice details, payment terms and sales tax are set on the Billing page. Your tax profile and set-aside rate are on the Practice taxes page.</p>
+      <div class="row"><a class="btn" href="#/billing">Billing</a><button class="btn" id="bset">Billing settings</button><a class="btn" href="#/taxes">Practice taxes</a></div></div>
     <div class="card"><h3>Herb photos</h3>
       <p class="small">Herb pages show a free-licensed photo of the plant, mineral or animal source from Wikimedia Commons, with the photographer and licence credited. Each photo is downloaded once and then stored in your data folder, so it works offline. You can upload your own photo for any herb, point or formula.</p>
       <label class="toggle" style="margin-bottom:10px"><input type="checkbox" id="fi" ${s.fetch_images === "0" ? "" : "checked"}> Fetch photos from Wikimedia Commons when online</label>
@@ -702,6 +719,7 @@ async function settingsView() {
   $("#sf").onsubmit = async (e) => { e.preventDefault(); await api("settings", { method: "PUT", body: { practice_name: e.target.practice_name.value, practitioner: e.target.practitioner.value } }); $("#practice-name").textContent = e.target.practice_name.value; toast("Saved"); };
   $("#fi").onchange = async (e) => { await api("settings", { method: "PUT", body: { fetch_images: e.target.checked ? "1" : "0" } }); toast("Saved"); };
   $("#dlall").onclick = (e) => downloadAllHerbPhotos(e.target, $("#dlout"));
+  $("#bset").onclick = () => billingSettingsModal(s);
   $("#bk").onclick = async () => { const r = await api("backup", { method: "POST" }); toast(`Backup saved: ${r.file}`); settingsView(); };
   $("#ex").onclick = async () => {
     const data = await api("export");
