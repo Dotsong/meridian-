@@ -1,0 +1,777 @@
+"""MeridianDesk - local project management, intake and Chinese medicine reference.
+
+Run:  python server.py            (opens http://127.0.0.1:8765 in your browser)
+      python server.py --lan      (also reachable from other devices on your network,
+                                   e.g. a tablet in the waiting room for intake forms)
+      python server.py --port 9000 --no-browser
+
+Uses only the Python standard library. Data lives in data/meridiandesk.db.
+"""
+import argparse
+import datetime as dt
+import json
+import mimetypes
+import os
+import shutil
+import socket
+import sqlite3
+import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+mimetypes.add_type("font/woff2", ".woff2")
+if getattr(sys, "frozen", False):
+    # Running as MeridianDesk.exe (PyInstaller): bundled files are unpacked to a temp
+    # folder, but the database must live permanently next to the .exe.
+    BASE = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    HOME = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    BASE = os.path.dirname(os.path.abspath(__file__))
+    HOME = BASE
+DATA_DIR = os.path.join(HOME, "data")
+BACKUP_DIR = os.path.join(DATA_DIR, "backups")
+STATIC = os.path.join(BASE, "static")
+DB_PATH = os.path.join(DATA_DIR, "meridiandesk.db")
+
+SCHEMA = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS clients (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT DEFAULT 'patient',          -- patient | client | partner | internal
+  email TEXT, phone TEXT, dob TEXT, address TEXT,
+  emergency_contact TEXT,
+  notes TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  kind TEXT DEFAULT 'patient_case',     -- patient_case | client_project | practice
+  status TEXT DEFAULT 'planned',        -- intake | planned | active | on_hold | done | cancelled
+  priority TEXT DEFAULT 'normal',       -- low | normal | high | urgent
+  client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+  owner TEXT,
+  start_date TEXT, due_date TEXT,
+  budget TEXT,
+  description TEXT,
+  goals TEXT,
+  pattern_ids TEXT DEFAULT '',          -- comma list of TCM pattern ids (patient cases)
+  created_at TEXT DEFAULT (datetime('now','localtime')),
+  updated_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  status TEXT DEFAULT 'todo',           -- todo | doing | done
+  assignee TEXT, due_date TEXT,
+  sort INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS entries (
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind TEXT DEFAULT 'treatment',        -- treatment | meeting | note | milestone
+  date TEXT,
+  summary TEXT,
+  chief_complaint TEXT,
+  tongue TEXT, pulse TEXT,
+  diagnosis TEXT,
+  points TEXT,                          -- e.g. "LI-4, LR-3, ST-36"
+  herbs TEXT,                           -- formula name / modifications
+  techniques TEXT,                      -- moxa, cupping, gua sha, e-stim, etc.
+  response TEXT,
+  next_steps TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS intakes (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,                   -- patient | client_request | practice
+  status TEXT DEFAULT 'new',            -- new | reviewing | accepted | declined
+  name TEXT, email TEXT, phone TEXT,
+  summary TEXT,
+  data TEXT,                            -- JSON of all answers
+  client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  submitted_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS points (
+  id INTEGER PRIMARY KEY,
+  code TEXT UNIQUE, pinyin TEXT, english TEXT, meridian TEXT,
+  location TEXT, actions TEXT, indications TEXT, needling TEXT, cautions TEXT,
+  tags TEXT, notes TEXT, source TEXT DEFAULT 'user'
+);
+
+CREATE TABLE IF NOT EXISTS herbs (
+  id INTEGER PRIMARY KEY,
+  pinyin TEXT UNIQUE, hanzi TEXT, common TEXT, pharmaceutical TEXT, category TEXT,
+  nature TEXT, flavor TEXT, channels TEXT, actions TEXT, indications TEXT,
+  dosage TEXT, cautions TEXT, notes TEXT, source TEXT DEFAULT 'user'
+);
+
+CREATE TABLE IF NOT EXISTS formulas (
+  id INTEGER PRIMARY KEY,
+  pinyin TEXT UNIQUE, hanzi TEXT, english TEXT, category TEXT, source_text TEXT,
+  ingredients TEXT,                     -- JSON [[herb, dose, role], ...]
+  actions TEXT, indications TEXT, tongue TEXT, pulse TEXT, cautions TEXT,
+  notes TEXT, source TEXT DEFAULT 'user'
+);
+
+CREATE TABLE IF NOT EXISTS patterns (
+  id INTEGER PRIMARY KEY,
+  name TEXT UNIQUE, organ TEXT, category TEXT, signs TEXT, tongue TEXT, pulse TEXT,
+  principle TEXT, points TEXT, formulas TEXT, notes TEXT, source TEXT DEFAULT 'user'
+);
+
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+# Columns the API may write, per table. Anything else is ignored.
+WRITABLE = {
+    "clients": ["name", "kind", "email", "phone", "dob", "address", "emergency_contact", "notes"],
+    "projects": ["title", "kind", "status", "priority", "client_id", "owner", "start_date",
+                 "due_date", "budget", "description", "goals", "pattern_ids"],
+    "tasks": ["project_id", "title", "status", "assignee", "due_date", "sort"],
+    "entries": ["project_id", "kind", "date", "summary", "chief_complaint", "tongue", "pulse",
+                "diagnosis", "points", "herbs", "techniques", "response", "next_steps"],
+    "intakes": ["kind", "status", "name", "email", "phone", "summary", "data", "client_id", "project_id"],
+    "points": ["code", "pinyin", "english", "meridian", "location", "actions", "indications",
+               "needling", "cautions", "tags", "notes"],
+    "herbs": ["pinyin", "hanzi", "common", "pharmaceutical", "category", "nature", "flavor",
+              "channels", "actions", "indications", "dosage", "cautions", "notes"],
+    "formulas": ["pinyin", "hanzi", "english", "category", "source_text", "ingredients", "actions",
+                 "indications", "tongue", "pulse", "cautions", "notes"],
+    "patterns": ["name", "organ", "category", "signs", "tongue", "pulse", "principle", "points",
+                 "formulas", "notes"],
+}
+SEARCH_COLS = {
+    "clients": ["name", "email", "phone", "notes"],
+    "projects": ["title", "description", "goals", "owner"],
+    "intakes": ["name", "email", "summary", "data"],
+    "points": ["code", "pinyin", "english", "meridian", "actions", "indications", "tags", "notes"],
+    "herbs": ["pinyin", "hanzi", "common", "pharmaceutical", "category", "actions", "indications", "channels", "notes"],
+    "formulas": ["pinyin", "hanzi", "english", "category", "ingredients", "actions", "indications", "notes"],
+    "patterns": ["name", "organ", "signs", "principle", "points", "formulas", "notes"],
+}
+ORDER = {
+    "clients": "name COLLATE NOCASE",
+    "projects": "updated_at DESC",
+    "tasks": "status='done', sort, id",
+    "entries": "date DESC, id DESC",
+    "intakes": "submitted_at DESC",
+    "points": "id",
+    "herbs": "category, pinyin",
+    "formulas": "category, pinyin",
+    "patterns": "organ, name",
+}
+
+
+def connect():
+    con = sqlite3.connect(DB_PATH, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    return con
+
+
+def init_db():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    con = connect()
+    con.executescript(SCHEMA)
+    seed(con)
+    con.commit()
+    con.close()
+
+
+SEED_VERSION = 2
+
+
+def seed(con):
+    """Insert the starter library. Runs once per library version and only ADDS
+    entries whose code/name isn't already present, so user edits are never overwritten."""
+    row = con.execute("SELECT value FROM settings WHERE key='seed_version'").fetchone()
+    if row:
+        ver = int(row["value"])
+    else:
+        ver = 1 if con.execute("SELECT value FROM settings WHERE key='seeded'").fetchone() else 0
+    if ver >= SEED_VERSION:
+        return
+    sys.path.insert(0, BASE)
+    if ver < 1:
+        seed_v1(con)
+    if ver < 2:
+        seed_v2(con)
+    con.execute("INSERT OR REPLACE INTO settings VALUES ('seed_version', ?)", (str(SEED_VERSION),))
+
+
+def _insert_library(con, points, herbs, formulas, patterns):
+    con.executemany(
+        "INSERT OR IGNORE INTO points(code,pinyin,english,meridian,location,actions,indications,"
+        "needling,cautions,tags,source) VALUES (?,?,?,?,?,?,?,?,?,?,'seed')", points)
+    con.executemany(
+        "INSERT OR IGNORE INTO herbs(pinyin,hanzi,common,pharmaceutical,category,nature,flavor,"
+        "channels,actions,indications,dosage,cautions,source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'seed')", herbs)
+    for f in formulas:
+        con.execute(
+            "INSERT OR IGNORE INTO formulas(pinyin,hanzi,english,category,source_text,ingredients,"
+            "actions,indications,tongue,pulse,cautions,source) VALUES (?,?,?,?,?,?,?,?,?,?,?,'seed')",
+            (f["pinyin"], f["hanzi"], f["english"], f["category"], f["source"],
+             json.dumps(f["ingredients"], ensure_ascii=False), f["actions"], f["indications"],
+             f["tongue"], f["pulse"], f["cautions"]))
+    for p in patterns:
+        con.execute(
+            "INSERT OR IGNORE INTO patterns(name,organ,category,signs,tongue,pulse,principle,points,"
+            "formulas,source) VALUES (?,?,?,?,?,?,?,?,?,'seed')",
+            (p["name"], p["organ"], p["category"], p["signs"], p["tongue"], p["pulse"],
+             p["principle"], p["points"], p["formulas"]))
+
+
+def seed_v2(con):
+    """Library expansion: all 361 channel points + extras, ~200 herbs, ~110 formulas, ~70 patterns."""
+    from seed_points_more import POINTS_MORE_A
+    from seed_points_more2 import POINTS_MORE_B
+    from seed_herbs_more import HERBS_MORE
+    from seed_formulas_more import FORMULAS_MORE
+    from seed_patterns_more import PATTERNS_MORE
+    _insert_library(con, POINTS_MORE_A + POINTS_MORE_B, HERBS_MORE, FORMULAS_MORE, PATTERNS_MORE)
+
+
+def seed_v1(con):
+    from seed_points import POINTS
+    from seed_herbs import HERBS
+    from seed_formulas import FORMULAS, PATTERNS
+
+    con.executemany(
+        "INSERT OR IGNORE INTO points(code,pinyin,english,meridian,location,actions,indications,"
+        "needling,cautions,tags,source) VALUES (?,?,?,?,?,?,?,?,?,?,'seed')", POINTS)
+    con.executemany(
+        "INSERT OR IGNORE INTO herbs(pinyin,hanzi,common,pharmaceutical,category,nature,flavor,"
+        "channels,actions,indications,dosage,cautions,source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'seed')", HERBS)
+    for f in FORMULAS:
+        con.execute(
+            "INSERT OR IGNORE INTO formulas(pinyin,hanzi,english,category,source_text,ingredients,"
+            "actions,indications,tongue,pulse,cautions,source) VALUES (?,?,?,?,?,?,?,?,?,?,?,'seed')",
+            (f["pinyin"], f["hanzi"], f["english"], f["category"], f["source"],
+             json.dumps(f["ingredients"], ensure_ascii=False), f["actions"], f["indications"],
+             f["tongue"], f["pulse"], f["cautions"]))
+    for p in PATTERNS:
+        con.execute(
+            "INSERT OR IGNORE INTO patterns(name,organ,category,signs,tongue,pulse,principle,points,"
+            "formulas,source) VALUES (?,?,?,?,?,?,?,?,?,'seed')",
+            (p["name"], p["organ"], p["category"], p["signs"], p["tongue"], p["pulse"],
+             p["principle"], p["points"], p["formulas"]))
+    con.execute("INSERT OR REPLACE INTO settings VALUES ('seeded', ?)", (dt.datetime.now().isoformat(),))
+    defaults = {"practice_name": "My Practice", "practitioner": ""}
+    for k, v in defaults.items():
+        con.execute("INSERT OR IGNORE INTO settings VALUES (?,?)", (k, v))
+
+
+def make_backup(tag="manual"):
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(BACKUP_DIR, f"meridiandesk-{stamp}-{tag}.db")
+    src = connect()
+    out = sqlite3.connect(dest)
+    src.backup(out)
+    out.close()
+    src.close()
+    # keep the 30 most recent automatic backups
+    autos = sorted(f for f in os.listdir(BACKUP_DIR) if f.endswith("-auto.db"))
+    for old in autos[:-30]:
+        try:
+            os.remove(os.path.join(BACKUP_DIR, old))
+        except OSError:
+            pass
+    return os.path.basename(dest)
+
+
+def daily_backup():
+    today = dt.date.today().strftime("%Y%m%d")
+    if not any(f.startswith(f"meridiandesk-{today}") for f in os.listdir(BACKUP_DIR)):
+        make_backup("auto")
+
+
+def rows(cur):
+    return [dict(r) for r in cur.fetchall()]
+
+
+class ApiError(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+        self.msg = msg
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MeridianDesk/1.0"
+
+    def log_message(self, fmt, *args):  # quieter console
+        if self.path.startswith("/api/") and not self.command == "GET":
+            sys.stderr.write("%s %s\n" % (self.command, self.path))
+
+    # ---------- helpers ----------
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 5_000_000:
+            raise ApiError(413, "Request too large")
+        raw = self.rfile.read(n) if n else b"{}"
+        try:
+            return json.loads(raw.decode("utf-8") or "{}")
+        except json.JSONDecodeError:
+            raise ApiError(400, "Invalid JSON")
+
+    def is_local(self):
+        return self.client_address[0] in ("127.0.0.1", "::1", "localhost")
+
+    def serve_static(self, rel):
+        rel = rel.lstrip("/") or "index.html"
+        path = os.path.normpath(os.path.join(STATIC, rel))
+        if not path.startswith(STATIC) or not os.path.isfile(path):
+            path = os.path.join(STATIC, "index.html")
+        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript",):
+            ctype += "; charset=utf-8"
+        with open(path, "rb") as fh:
+            data = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    # ---------- routing ----------
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+    def do_PUT(self):
+        self.dispatch("PUT")
+
+    def do_DELETE(self):
+        self.dispatch("DELETE")
+
+    def dispatch(self, method):
+        url = urlparse(self.path)
+        parts = [p for p in url.path.split("/") if p]
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        try:
+            if not parts or parts[0] != "api":
+                if method != "GET":
+                    raise ApiError(405, "Method not allowed")
+                # Devices on the LAN may only reach the public intake page.
+                if not self.is_local() and not url.path.startswith(("/intake", "/intake.html", "/style.css", "/intake.js", "/fonts/", "/icon.png")):
+                    self.send_response(302)
+                    self.send_header("Location", "/intake")
+                    self.end_headers()
+                    return
+                if url.path.rstrip("/") == "/intake":
+                    return self.serve_static("intake.html")
+                return self.serve_static(url.path)
+
+            # Public endpoint: intake submission (from LAN tablet or local)
+            if parts[1:] == ["public", "intake"] and method == "POST":
+                return self.send_json(self.public_intake(self.read_json()), 201)
+            if parts[1:] == ["public", "info"] and method == "GET":
+                return self.send_json(self.public_info())
+
+            if not self.is_local():
+                raise ApiError(403, "The full app is only available on this computer.")
+            # Block other websites open in your browser from reaching patient data
+            # (DNS-rebinding and cross-site request protection).
+            host = (self.headers.get("Host") or "").split(":")[0]
+            if host not in ("127.0.0.1", "localhost"):
+                raise ApiError(403, "Forbidden host")
+            if method != "GET" and "application/json" not in (self.headers.get("Content-Type") or ""):
+                raise ApiError(415, "JSON required")
+
+            con = connect()
+            try:
+                result = self.api(con, method, parts[1:], q)
+                con.commit()
+            finally:
+                con.close()
+            code = 201 if method == "POST" else 200
+            self.send_json(result, code)
+        except ApiError as e:
+            self.send_json({"error": e.msg}, e.code)
+        except sqlite3.IntegrityError as e:
+            self.send_json({"error": f"Database rule: {e}"}, 409)
+        except Exception as e:  # pragma: no cover
+            import traceback
+            traceback.print_exc()
+            self.send_json({"error": str(e)}, 500)
+
+    # ---------- public intake ----------
+    def public_info(self):
+        con = connect()
+        try:
+            s = {r["key"]: r["value"] for r in con.execute("SELECT * FROM settings")}
+        finally:
+            con.close()
+        return {"practice_name": s.get("practice_name", ""), "practitioner": s.get("practitioner", "")}
+
+    def public_intake(self, body):
+        kind = body.get("kind")
+        if kind not in ("patient", "client_request", "practice"):
+            raise ApiError(400, "Unknown intake type")
+        answers = body.get("answers") or {}
+        name = (answers.get("name") or "").strip()
+        if not name:
+            raise ApiError(400, "Name is required")
+        summary = (answers.get("chief_complaint") or answers.get("request_summary")
+                   or answers.get("idea_summary") or "")[:300]
+        con = connect()
+        try:
+            cur = con.execute(
+                "INSERT INTO intakes(kind,name,email,phone,summary,data) VALUES (?,?,?,?,?,?)",
+                (kind, name, answers.get("email", ""), answers.get("phone", ""), summary,
+                 json.dumps(answers, ensure_ascii=False)))
+            con.commit()
+            return {"ok": True, "id": cur.lastrowid}
+        finally:
+            con.close()
+
+    # ---------- private API ----------
+    def api(self, con, method, parts, q):
+        if not parts:
+            raise ApiError(404, "Not found")
+        head = parts[0]
+
+        if head == "dashboard" and method == "GET":
+            return self.dashboard(con)
+        if head == "search" and method == "GET":
+            return self.global_search(con, q.get("q", ""))
+        if head == "settings":
+            if method == "GET":
+                return {r["key"]: r["value"] for r in con.execute("SELECT * FROM settings")}
+            if method == "PUT":
+                for k, v in self.read_json().items():
+                    if k in ("practice_name", "practitioner", "default_owner"):
+                        con.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, str(v)))
+                return {"ok": True}
+        if head == "backup":
+            if method == "POST":
+                return {"file": make_backup("manual"), "folder": BACKUP_DIR}
+            if method == "GET":
+                files = sorted(os.listdir(BACKUP_DIR), reverse=True)
+                return {"folder": BACKUP_DIR, "files": files[:50]}
+        if head == "export" and method == "GET":
+            out = {}
+            for t in WRITABLE:
+                out[t] = rows(con.execute(f"SELECT * FROM {t}"))
+            out["exported_at"] = dt.datetime.now().isoformat()
+            return out
+        if head == "intakes" and len(parts) == 3 and parts[2] == "convert" and method == "POST":
+            return self.convert_intake(con, int(parts[1]), self.read_json())
+        if head == "projects" and len(parts) == 2 and method == "GET":
+            return self.project_detail(con, int(parts[1]))
+        if head == "library" and len(parts) == 1 and method == "GET":
+            return self.library_lookup(con, q)
+
+        if head not in WRITABLE:
+            raise ApiError(404, "Not found")
+        table = head
+
+        if method == "GET" and len(parts) == 1:
+            return self.list_rows(con, table, q)
+        if method == "GET" and len(parts) == 2:
+            r = con.execute(f"SELECT * FROM {table} WHERE id=?", (int(parts[1]),)).fetchone()
+            if not r:
+                raise ApiError(404, "Not found")
+            return dict(r)
+        if method == "POST" and len(parts) == 1:
+            data = self.clean(table, self.read_json())
+            if not data:
+                raise ApiError(400, "Nothing to save")
+            cols = ",".join(data)
+            qs = ",".join("?" * len(data))
+            cur = con.execute(f"INSERT INTO {table}({cols}) VALUES ({qs})", list(data.values()))
+            self.touch(con, table, data)
+            return dict(con.execute(f"SELECT * FROM {table} WHERE id=?", (cur.lastrowid,)).fetchone())
+        if method == "PUT" and len(parts) == 2:
+            rid = int(parts[1])
+            data = self.clean(table, self.read_json())
+            if data:
+                sets = ",".join(f"{c}=?" for c in data)
+                if table == "projects":
+                    sets += ",updated_at=datetime('now','localtime')"
+                con.execute(f"UPDATE {table} SET {sets} WHERE id=?", list(data.values()) + [rid])
+            row = con.execute(f"SELECT * FROM {table} WHERE id=?", (rid,)).fetchone()
+            if not row:
+                raise ApiError(404, "Not found")
+            self.touch(con, table, dict(row))
+            return dict(row)
+        if method == "DELETE" and len(parts) == 2:
+            rid = int(parts[1])
+            row = con.execute(f"SELECT * FROM {table} WHERE id=?", (rid,)).fetchone()
+            con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))
+            if row:
+                self.touch(con, table, dict(row))
+            return {"ok": True}
+        raise ApiError(405, "Method not allowed")
+
+    @staticmethod
+    def clean(table, body):
+        out = {}
+        for c in WRITABLE[table]:
+            if c in body:
+                v = body[c]
+                if isinstance(v, (list, dict)):
+                    v = json.dumps(v, ensure_ascii=False)
+                if v == "" and c.endswith("_id"):
+                    v = None
+                out[c] = v
+        return out
+
+    @staticmethod
+    def touch(con, table, data):
+        pid = data.get("project_id")
+        if table in ("tasks", "entries") and pid:
+            con.execute("UPDATE projects SET updated_at=datetime('now','localtime') WHERE id=?", (pid,))
+
+    def list_rows(self, con, table, q):
+        where, args = [], []
+        text = q.get("q", "").strip()
+        if text and table in SEARCH_COLS:
+            for word in text.split():
+                like = f"%{word}%"
+                where.append("(" + " OR ".join(f"{c} LIKE ?" for c in SEARCH_COLS[table]) + ")")
+                args += [like] * len(SEARCH_COLS[table])
+        for key in ("status", "kind", "meridian", "category", "organ", "project_id", "client_id"):
+            if key in q and q[key] != "" and key in WRITABLE[table]:
+                where.append(f"{key}=?")
+                args.append(q[key])
+        sql = f"SELECT * FROM {table}"
+        if table == "projects":
+            sql = ("SELECT p.*, c.name AS client_name, "
+                   "(SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id) AS task_count, "
+                   "(SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id AND t.status='done') AS tasks_done, "
+                   "(SELECT MAX(date) FROM entries e WHERE e.project_id=p.id) AS last_entry "
+                   "FROM projects p LEFT JOIN clients c ON c.id=p.client_id")
+            where = [w.replace("status=", "p.status=").replace("kind=", "p.kind=") if w.endswith("=?") else w
+                     for w in where]
+            where = [w.replace("title LIKE", "p.title LIKE").replace("description LIKE", "p.description LIKE")
+                     for w in where]
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        order = ORDER[table]
+        if table == "projects":
+            order = "p.updated_at DESC"
+        sql += f" ORDER BY {order} LIMIT {min(int(q.get('limit', 1000)), 5000)}"
+        return rows(con.execute(sql, args))
+
+    def project_detail(self, con, pid):
+        p = con.execute(
+            "SELECT p.*, c.name AS client_name FROM projects p LEFT JOIN clients c ON c.id=p.client_id "
+            "WHERE p.id=?", (pid,)).fetchone()
+        if not p:
+            raise ApiError(404, "Project not found")
+        p = dict(p)
+        p["tasks"] = rows(con.execute("SELECT * FROM tasks WHERE project_id=? ORDER BY status='done', sort, id", (pid,)))
+        p["entries"] = rows(con.execute("SELECT * FROM entries WHERE project_id=? ORDER BY date DESC, id DESC", (pid,)))
+        p["intakes"] = rows(con.execute("SELECT * FROM intakes WHERE project_id=?", (pid,)))
+        ids = [int(x) for x in (p.get("pattern_ids") or "").split(",") if x.strip().isdigit()]
+        p["patterns"] = rows(con.execute(
+            f"SELECT * FROM patterns WHERE id IN ({','.join('?' * len(ids))})", ids)) if ids else []
+        if p.get("client_id"):
+            c = con.execute("SELECT * FROM clients WHERE id=?", (p["client_id"],)).fetchone()
+            p["client"] = dict(c) if c else None
+        return p
+
+    def convert_intake(self, con, iid, body):
+        it = con.execute("SELECT * FROM intakes WHERE id=?", (iid,)).fetchone()
+        if not it:
+            raise ApiError(404, "Intake not found")
+        it = dict(it)
+        answers = json.loads(it["data"] or "{}")
+        client_id = body.get("client_id") or it.get("client_id")
+        if not client_id:
+            ckind = {"patient": "patient", "client_request": "client", "practice": "internal"}[it["kind"]]
+            if it["kind"] != "practice":
+                cur = con.execute(
+                    "INSERT INTO clients(name,kind,email,phone,dob,address,emergency_contact,notes) VALUES (?,?,?,?,?,?,?,?)",
+                    (it["name"], ckind, it["email"], it["phone"], answers.get("dob", ""),
+                     answers.get("address", ""), answers.get("emergency_contact", ""),
+                     f"Created from intake #{iid}"))
+                client_id = cur.lastrowid
+        pkind = {"patient": "patient_case", "client_request": "client_project", "practice": "practice"}[it["kind"]]
+        default_title = {
+            "patient_case": f"{it['name']} - {answers.get('chief_complaint', 'Treatment plan')[:60]}",
+            "client_project": answers.get("project_title") or f"{it['name']} request",
+            "practice": answers.get("project_title") or (it["summary"] or "")[:60] or "Practice project",
+        }[pkind]
+        desc_lines = [f"{k.replace('_', ' ').capitalize()}: {v}" for k, v in answers.items()
+                      if v not in ("", None, [], False) and k not in ("name", "email", "phone", "consent")]
+        cur = con.execute(
+            "INSERT INTO projects(title,kind,status,priority,client_id,owner,due_date,budget,description,goals) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (body.get("title") or default_title, pkind, "planned",
+             answers.get("urgency_level") or body.get("priority") or "normal",
+             client_id, body.get("owner", ""), answers.get("deadline", ""), answers.get("budget", ""),
+             "\n".join(desc_lines), answers.get("goals", "")))
+        pid = cur.lastrowid
+        starter = {
+            "patient_case": ["Review intake and health history", "Initial consultation & assessment",
+                             "Set treatment plan and frequency", "Re-assess after 4 sessions"],
+            "client_project": ["Review request", "Reply with scope / quote", "Kick-off", "Deliver"],
+            "practice": ["Define scope", "Plan first steps", "Review progress"],
+        }[pkind]
+        for i, t in enumerate(starter):
+            con.execute("INSERT INTO tasks(project_id,title,sort) VALUES (?,?,?)", (pid, t, i))
+        con.execute("UPDATE intakes SET status='accepted', client_id=?, project_id=? WHERE id=?",
+                    (client_id, pid, iid))
+        return {"project_id": pid, "client_id": client_id}
+
+    def dashboard(self, con):
+        one = lambda sql, *a: con.execute(sql, a).fetchone()[0]
+        today = dt.date.today().isoformat()
+        week = (dt.date.today() + dt.timedelta(days=7)).isoformat()
+        return {
+            "counts": {
+                "new_intakes": one("SELECT COUNT(*) FROM intakes WHERE status='new'"),
+                "active_projects": one("SELECT COUNT(*) FROM projects WHERE status IN ('planned','active')"),
+                "patient_cases": one("SELECT COUNT(*) FROM projects WHERE kind='patient_case' AND status IN ('planned','active')"),
+                "open_tasks": one("SELECT COUNT(*) FROM tasks WHERE status!='done'"),
+                "overdue_tasks": one("SELECT COUNT(*) FROM tasks WHERE status!='done' AND due_date!='' AND due_date<?", today),
+                "clients": one("SELECT COUNT(*) FROM clients"),
+                "library": one("SELECT (SELECT COUNT(*) FROM points)+(SELECT COUNT(*) FROM herbs)+"
+                               "(SELECT COUNT(*) FROM formulas)+(SELECT COUNT(*) FROM patterns)"),
+            },
+            "status_counts": {r["status"]: r["n"] for r in con.execute("SELECT status, COUNT(*) AS n FROM projects GROUP BY status")},
+            "tasks_done": one("SELECT COUNT(*) FROM tasks WHERE status='done'"),
+            "tasks_total": one("SELECT COUNT(*) FROM tasks"),
+            "weekly": self.weekly_treatments(con),
+            "intakes": rows(con.execute("SELECT id,kind,name,summary,submitted_at FROM intakes WHERE status='new' ORDER BY submitted_at DESC LIMIT 6")),
+            "due_soon": rows(con.execute(
+                "SELECT t.*, p.title AS project_title FROM tasks t JOIN projects p ON p.id=t.project_id "
+                "WHERE t.status!='done' AND t.due_date!='' AND t.due_date IS NOT NULL AND t.due_date<=? "
+                "ORDER BY t.due_date LIMIT 10", (week,))),
+            "recent_entries": rows(con.execute(
+                "SELECT e.id,e.date,e.kind,e.summary,e.project_id,p.title AS project_title FROM entries e "
+                "JOIN projects p ON p.id=e.project_id ORDER BY e.date DESC, e.id DESC LIMIT 6")),
+            "recent_projects": rows(con.execute(
+                "SELECT p.id,p.title,p.kind,p.status,p.priority,p.due_date,c.name AS client_name FROM projects p "
+                "LEFT JOIN clients c ON c.id=p.client_id WHERE p.status NOT IN ('done','cancelled') "
+                "ORDER BY p.updated_at DESC LIMIT 8")),
+        }
+
+    @staticmethod
+    def weekly_treatments(con, weeks=8):
+        """Treatments recorded per week (Monday start) for the last N weeks, oldest first."""
+        today = dt.date.today()
+        start = today - dt.timedelta(days=today.weekday()) - dt.timedelta(weeks=weeks - 1)
+        counts = [0] * weeks
+        for r in con.execute("SELECT date FROM entries WHERE kind='treatment' AND date >= ?", (start.isoformat(),)):
+            try:
+                d = dt.date.fromisoformat((r["date"] or "")[:10])
+            except ValueError:
+                continue
+            i = (d - start).days // 7
+            if 0 <= i < weeks:
+                counts[i] += 1
+        return [{"week": (start + dt.timedelta(weeks=i)).isoformat(), "count": c} for i, c in enumerate(counts)]
+
+    def global_search(self, con, text):
+        text = text.strip()
+        if not text:
+            return {}
+        out = {}
+        for t in ("projects", "clients", "intakes", "points", "herbs", "formulas", "patterns"):
+            out[t] = self.list_rows(con, t, {"q": text, "limit": "8"})
+        return out
+
+    def library_lookup(self, con, q):
+        """Resolve comma lists of point codes / herb / formula names to library rows."""
+        out = {}
+        if q.get("points"):
+            codes = [c.strip().upper() for c in q["points"].split(",") if c.strip()]
+            if codes:
+                out["points"] = rows(con.execute(
+                    f"SELECT * FROM points WHERE UPPER(code) IN ({','.join('?' * len(codes))})", codes))
+        if q.get("herbs"):
+            names = [c.strip().lower() for c in q["herbs"].split(",") if c.strip()]
+            if names:
+                out["herbs"] = rows(con.execute(
+                    f"SELECT * FROM herbs WHERE LOWER(pinyin) IN ({','.join('?' * len(names))})", names))
+        if q.get("formulas"):
+            names = [c.strip().lower() for c in q["formulas"].split(",") if c.strip()]
+            if names:
+                out["formulas"] = rows(con.execute(
+                    f"SELECT * FROM formulas WHERE LOWER(pinyin) IN ({','.join('?' * len(names))})", names))
+        return out
+
+
+def lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "your-computer-ip"
+
+
+def main():
+    ap = argparse.ArgumentParser(description="MeridianDesk local server")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--lan", action="store_true", help="allow intake forms from other devices on your network")
+    ap.add_argument("--no-browser", action="store_true")
+    args = ap.parse_args()
+
+    init_db()
+    daily_backup()
+    host = "0.0.0.0" if args.lan else "127.0.0.1"
+    try:
+        httpd = ThreadingHTTPServer((host, args.port), Handler)
+    except OSError:
+        print(f"Port {args.port} is already in use - MeridianDesk may already be running.")
+        print(f"Opening http://127.0.0.1:{args.port} in your browser.")
+        if not args.no_browser:
+            webbrowser.open(f"http://127.0.0.1:{args.port}")
+        if getattr(sys, "frozen", False):
+            try:
+                input("Press Enter to close this window.")
+            except EOFError:
+                pass
+        return
+    url = f"http://127.0.0.1:{args.port}"
+    print("=" * 60)
+    print(" MeridianDesk is running")
+    print(f" Open:      {url}")
+    if args.lan:
+        print(f" Intake form for other devices: http://{lan_ip()}:{args.port}/intake")
+        print(" (Other devices can ONLY see the intake form.)")
+    print(f" Data file: {DB_PATH}")
+    print(" Close this window or press Ctrl+C to stop.")
+    print("=" * 60)
+    if not args.no_browser:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()

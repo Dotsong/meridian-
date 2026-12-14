@@ -1,0 +1,112 @@
+MeridianDesk
+Project management, intake forms and a Chinese medicine reference library
+that runs entirely on your own Windows computer.
+
+------------------------------------------------------------
+FIRST-TIME SETUP (about 3 minutes)
+------------------------------------------------------------
+1. Install Python 3.10 or newer from https://www.python.org/downloads/windows/
+   On the first installer screen, tick "Add python.exe to PATH".
+2. Unzip this MeridianDesk folder somewhere permanent, e.g. Documents\MeridianDesk.
+3. Double-click "Start MeridianDesk.bat".
+   A black window opens and your browser shows the app at http://127.0.0.1:8765
+   Keep the black window open while you work; close it to stop the app.
+
+Nothing else to install. No internet needed after Python is installed.
+
+------------------------------------------------------------
+WHAT'S INSIDE
+------------------------------------------------------------
+Dashboard        Animated overview: live Chinese organ clock (current organ highlighted;
+                 click through to that channel's points), treatments per week chart,
+                 project status bars, task-completion ring, plus new intakes, tasks
+                 due this week, open projects and recent treatments.
+Intake inbox     Forms submitted by patients, clients and staff. One click turns an
+                 intake into a project (and a patient/client record) with starter tasks.
+Projects         Three kinds in one board: Patient cases (treatment plans),
+                 Client projects (workshops, consulting, collaborations) and
+                 Practice projects (marketing, operations, research...).
+                 Drag cards between Planned / Active / On hold / Done.
+                 Each project has Overview, Tasks, a Treatment / Log timeline, and Intake.
+Treatments       Record tongue, pulse, diagnosis, points, herbs, techniques, response.
+                 "Insert suggestions from a pattern" pre-fills points and formula.
+                 A live Safety check lists cautions for the points and herbs you enter
+                 and puts intake flags (pregnancy, blood thinners...) at the top.
+Diagnosis        Diagnosis assistant (sidebar, or the button on a patient's Treatments
+assistant        tab): pick common complaints, click areas on the body map, choose
+                 symptoms, tongue and pulse signs. Likely patterns are ranked live,
+                 with suggested points, formulas and herbs. "To narrow it down" offers
+                 the findings that best separate the leading patterns. Pregnancy and
+                 blood-thinner toggles strike out contraindicated items (set
+                 automatically from the patient's intake). Click points to build a
+                 plan, choose a formula, then "Use in a treatment" to pre-fill the
+                 treatment record. Decision support only - confirm clinically.
+Library          All 361 channel points plus 28 extra points, 263 herbs,
+                 134 classical formulas and 72 patterns, all cross-linked (pattern -> points/formulas,
+                 formula -> herbs, herb -> formulas it appears in). Add your own
+                 entries or edit any entry; add personal notes to anything.
+Animations       Buttons, pages, pop-ups and charts animate. They switch off
+                 automatically if Windows "Animation effects" is turned off.
+Fonts            Fraunces (headings) and Manrope (text), bundled in static/fonts so
+                 they work offline. Both are free under the SIL Open Font License.
+Theme            Auto / Light / Dark switch at the bottom of the sidebar. Auto follows
+                 your Windows light/dark setting; your choice is remembered.
+Search           The box at the top searches everything. Press "/" to jump to it.
+
+------------------------------------------------------------
+MAKING AN .EXE (optional)
+------------------------------------------------------------
+Double-click "Build MeridianDesk exe.bat" (needs Python and an internet
+connection the first time). After 1-3 minutes MeridianDesk.exe appears in
+this folder with the app icon. Double-click MeridianDesk.exe to start - it
+uses the same data folder, so nothing is lost. "MeridianDesk (network
+intake).bat" starts the .exe with tablet intake enabled.
+You can copy the .exe plus the data folder to another Windows PC; that PC
+does not need Python. Windows SmartScreen may warn the first time because the
+.exe is not code-signed: choose "More info" > "Run anyway".
+Keep MeridianDesk.exe in this folder (or move it together with "data").
+
+------------------------------------------------------------
+INTAKE FORMS
+------------------------------------------------------------
+Click "Open intake forms" to fill in a form on this computer.
+To let patients fill in the form on a tablet or phone in your office:
+  - Double-click "Start MeridianDesk (network intake).bat"
+  - The black window shows an address like http://192.168.1.20:8765/intake
+  - Open it on the tablet (same Wi-Fi). Those devices can ONLY see the
+    intake form; everything else stays private to this computer.
+  - If Windows asks about the firewall, allow Python on PRIVATE networks only.
+
+------------------------------------------------------------
+YOUR DATA AND BACKUPS
+------------------------------------------------------------
+Everything is in the  data  folder:
+  data\meridiandesk.db      the database (one file)
+  data\backups\             automatic daily backups (last 30 kept)
+Settings & backup page: back up now, or export everything as JSON.
+To move to a new computer, copy the whole MeridianDesk folder.
+
+Privacy: patient records are health information. Turn on BitLocker / Device
+Encryption, use a Windows password, and keep backup copies encrypted. Check
+your local record-keeping rules (HIPAA, PIPEDA, GDPR, state board rules...).
+
+------------------------------------------------------------
+ABOUT THE CHINESE MEDICINE LIBRARY
+------------------------------------------------------------
+The starter library is reference material for trained practitioners, compiled
+from standard teaching material. Verify point locations, needling depths,
+dosages, contraindications, drug-herb interactions and the legal status of
+herbs (e.g. Ma Huang, Fu Zi) in your jurisdiction against authoritative texts
+before clinical use. It is not a substitute for clinical training or judgment.
+
+------------------------------------------------------------
+ADVANCED
+------------------------------------------------------------
+Different port:      py server.py --port 9000
+Don't open browser:  py server.py --no-browser
+Start a fresh empty database: close the app, move the data folder elsewhere,
+start again (the starter library is re-created).
+
+Updating: when you copy in a newer version of MeridianDesk, new library entries
+are added the next time you start it. Your own entries, notes and edits are never
+overwritten, and starter entries you deleted are not brought back.
