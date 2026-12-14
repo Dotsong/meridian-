@@ -540,7 +540,7 @@ async function clientDetail(id) {
 /* ---------------- library ---------------- */
 const LIBDEF = {
   points: { title: "Acupuncture points", filter: "meridian", label: (x) => `${x.code} ${x.pinyin}`, sub: (x) => x.english,
-    fields: [{ k: "code", label: "Code", req: true, hint: "e.g. LI-4" }, { k: "meridian", label: "Channel" }, { k: "pinyin", label: "Pinyin" }, { k: "english", label: "English name" },
+    fields: [{ k: "code", label: "Code", req: true, hint: "e.g. LI-4" }, { k: "meridian", label: "Channel" }, { k: "pinyin", label: "Pinyin" }, { k: "hanzi", label: "Chinese characters" }, { k: "english", label: "English name", full: true },
       { k: "location", label: "Location", type: "textarea", full: true }, { k: "actions", label: "Actions", type: "textarea", full: true }, { k: "indications", label: "Indications", type: "textarea", full: true },
       { k: "needling", label: "Needling", full: true }, { k: "cautions", label: "Cautions / contraindications", full: true }, { k: "tags", label: "Categories", full: true, hint: "yuan-source, back-shu..." }, { k: "notes", label: "Your notes", type: "textarea", full: true }] },
   herbs: { title: "Herbs", filter: "category", label: (x) => x.pinyin, sub: (x) => `${x.common || ""} · ${x.category || ""}`,
@@ -574,7 +574,7 @@ async function libraryView(type, id) {
   <div class="lib"><div class="listpane"><div class="filters"><input id="lq" placeholder="Search ${type}..." value="${h(LS.q)}">
     <select id="lf"><option value="">All ${D.filter === "organ" ? "organs" : D.filter === "meridian" ? "channels" : "categories"}</option>${filterVals.map((v) => `<option${v === LS.f ? " selected" : ""}>${h(v)}</option>`).join("")}</select>
     <div class="small muted">${list.length} shown</div></div>
-    <div class="items">${list.map((x) => `<a class="item ${cur && cur.id === x.id ? "on" : ""}" href="#/library/${type}/${x.id}"><b>${h(D.label(x))}</b>${x.hanzi ? ` <span class="hanzi">${h(x.hanzi)}</span>` : ""}${x.cautions ? ' <span title="Has cautions" style="color:var(--warn)">⚠</span>' : ""}<small>${h(D.sub(x) || "")}</small></a>`).join("") || `<div class="empty">No matches.</div>`}</div></div>
+    <div class="items">${list.map((x) => `<a class="item ${cur && cur.id === x.id ? "on" : ""} ${type === "herbs" ? "with-thumb" : ""}" href="#/library/${type}/${x.id}">${type === "herbs" ? `<span class="thumb" lang="zh-Hans">${h((x.hanzi || "").slice(0, 1))}<img src="/api/images/herbs/${x.id}" loading="lazy" alt="" onerror="this.remove()"></span>` : ""}<b>${h(D.label(x))}</b>${x.hanzi ? ` <span class="hanzi">${h(x.hanzi)}</span>` : ""}${x.cautions ? ' <span title="Has cautions" style="color:var(--warn)">⚠</span>' : ""}<small>${h(D.sub(x) || "")}</small></a>`).join("") || `<div class="empty">No matches.</div>`}</div></div>
   <div class="detail">${cur ? libDetail(type, cur) : `<div class="card empty">Select an entry on the left.</div>`}
     <div class="disclaimer">Reference material for trained practitioners. Verify locations, dosages, contraindications, drug interactions and the legal status of herbs in your jurisdiction against authoritative texts before use.</div></div></div>`;
   let tmr;
@@ -582,6 +582,7 @@ async function libraryView(type, id) {
   $("#lf").onchange = (e) => { LS.f = e.target.value; libraryView(type, id); };
   $("#add").onclick = () => libEdit(type);
   if (cur) {
+    wireMedia(view());
     $("#led").onclick = () => libEdit(type, cur);
     $("#ldel").onclick = async () => { if (confirmBox(`Delete ${D.label(cur)} from your library?`)) { await api(`${type}/${cur.id}`, { method: "DELETE" }); libReset(); location.hash = `#/library/${type}`; } };
   }
@@ -610,15 +611,18 @@ function libDetail(type, x) {
   const tag = x.source === "seed" ? `<span class="pill" title="From the starter library">starter</span>` : `<span class="pill practice">your entry</span>`;
   if (type === "points") {
     const pats = L.patterns.filter((p) => hasCode(p.points, x.code));
-    return `<div class="card">${head(`${h(x.code)} · ${h(x.pinyin)}`, `${h(x.english)} · ${h(x.meridian)} channel ${tag}`)}
+    return `<div class="card">${head(`${h(x.code)} · ${h(x.pinyin)} <span class="hanzi">${h(x.hanzi || "")}</span>`, `${h(x.english)} · ${h(x.meridian)} channel ${tag}`)}
       ${caution(x.cautions)}
+      <div class="media-row">${calligraphy(x.hanzi, x.pinyin, x.english)}${pointDiagram(x.code)}</div>
       ${kv([["Location", x.location], ["Actions", x.actions], ["Indications", x.indications], ["Needling", x.needling], ["Categories", x.tags], ["Your notes", x.notes]])}
-      ${pats.length ? `<h3 style="margin-top:16px">Appears in patterns</h3>${pats.map((p) => `<a class="chip" href="#/library/patterns/${p.id}">${h(p.name)}</a>`).join("")}` : ""}</div>`;
+      ${pats.length ? `<h3 style="margin-top:16px">Appears in patterns</h3>${pats.map((p) => `<a class="chip" href="#/library/patterns/${p.id}">${h(p.name)}</a>`).join("")}` : ""}
+      <h3 style="margin-top:16px">Your photos</h3>${photoBlock("points", x, { compact: true })}</div>`;
   }
   if (type === "herbs") {
     const fs = L.formulas.filter((f) => JSON.parse(f.ingredients || "[]").some((r) => LIB.herbByName[r[0].toLowerCase()] === x));
     return `<div class="card">${head(`${h(x.pinyin)} <span class="hanzi">${h(x.hanzi || "")}</span>`, `${h(x.common || "")} · <i>${h(x.pharmaceutical || "")}</i> ${tag}`)}
       ${caution(x.cautions)}
+      <div class="media-row">${photoBlock("herbs", x, { fetch: true, placeholder: `<span class="ph-hz" lang="zh-Hans">${h(x.hanzi || "")}</span><span class="muted small">No photo yet. Connect to the internet to fetch one, or upload your own.</span>` })}${calligraphy(x.hanzi, x.pinyin, x.common)}</div>
       ${kv([["Category", x.category], ["Nature", x.nature], ["Flavor", x.flavor], ["Channels", x.channels], ["Actions", x.actions], ["Indications", x.indications], ["Dosage", x.dosage], ["Your notes", x.notes]])}
       ${fs.length ? `<h3 style="margin-top:16px">Used in formulas</h3>${fs.map((f) => `<a class="chip" href="#/library/formulas/${f.id}">${h(f.pinyin)}</a>`).join("")}` : ""}</div>`;
   }
@@ -628,6 +632,7 @@ function libDetail(type, x) {
     const pats = L.patterns.filter((p) => splitList(p.formulas).some((n) => n.replace(/\s*\(.*\)\s*$/, "").toLowerCase() === x.pinyin.toLowerCase()));
     return `<div class="card">${head(`${h(x.pinyin)} <span class="hanzi">${h(x.hanzi || "")}</span>`, `${h(x.english || "")} ${tag}`)}
       ${caution(x.cautions)}
+      <div class="media-row">${calligraphy(x.hanzi, x.pinyin, x.english)}<div class="ing-strip">${ing.map(([n, d]) => { const hb = LIB.herbByName[n.toLowerCase()]; return hb ? `<a class="ing" href="#/library/herbs/${hb.id}" data-tip="<b>${h(hb.pinyin)}</b> ${h(hb.hanzi || "")}<br>${h(d)}"><span class="ing-img"><img src="/api/images/herbs/${hb.id}?fetch=1" loading="lazy" alt="" onerror="this.remove()"><span class="ing-hz" lang="zh-Hans">${h((hb.hanzi || "").slice(0, 2))}</span></span><span class="ing-name">${h(n)}</span></a>` : ""; }).join("")}</div></div>
       ${kv([["Category", x.category], ["Source", x.source_text]])}
       <h3 style="margin-top:14px">Ingredients</h3>
       <table class="tbl ingredients"><thead><tr><th>Herb</th><th>Dose</th><th>Role</th></tr></thead><tbody>${ing.map(([n, d, r]) => { const hb = LIB.herbByName[n.toLowerCase()]; return `<tr><td>${hb ? `<a href="#/library/herbs/${hb.id}">${h(n)}</a> <span class="hanzi small">${h(hb.hanzi || "")}</span>` : h(n)}</td><td>${h(d)}</td><td>${h(r)}</td></tr>`; }).join("")}</tbody></table>
@@ -638,6 +643,7 @@ function libDetail(type, x) {
   }
   // patterns
   return `<div class="card">${head(h(x.name), `${h(x.organ)} · ${h(x.category)} ${tag}`)}
+    ${findPointCodes(x.points).length ? `<div class="media-row pattern-map"><div><h3>Suggested points</h3>${pointsBodyMap(findPointCodes(x.points))}<div class="small muted">Schematic: click a point to open it.</div></div></div>` : ""}
     ${kv([["Signs & symptoms", x.signs], ["Tongue", x.tongue], ["Pulse", x.pulse], ["Treatment principle", x.principle],
           ["Points", pointChips(x.points), true], ["Formulas", nameChips(x.formulas, "formulas"), true], ["Your notes", x.notes]])}
     <div style="margin-top:14px" class="no-print"><button class="btn" onclick="newProject({kind:'patient_case'})">Start a patient case</button></div></div>`;
@@ -657,6 +663,11 @@ async function settingsView() {
       <div class="row"><button class="btn primary" id="bk">Back up now</button><button class="btn" id="ex">Export everything (JSON)</button></div>
       <p class="small muted" style="word-break:break-all">Folder: ${h(b.folder)}</p>
       <ul class="list small">${b.files.slice(0, 8).map((f) => `<li>${h(f)}</li>`).join("")}</ul></div>
+    <div class="card"><h3>Herb photos</h3>
+      <p class="small">Herb pages show a free-licensed photo of the plant, mineral or animal source from Wikimedia Commons, with the photographer and licence credited. Each photo is downloaded once and then stored in your data folder, so it works offline. You can upload your own photo for any herb, point or formula.</p>
+      <label class="toggle" style="margin-bottom:10px"><input type="checkbox" id="fi" ${s.fetch_images === "0" ? "" : "checked"}> Fetch photos from Wikimedia Commons when online</label>
+      <div class="row"><button class="btn" id="dlall">Download all herb photos now</button></div>
+      <div id="dlout" style="margin-top:10px"></div></div>
     <div class="card"><h3>Intake on a tablet or phone</h3>
       <p class="small">Start the app with <b>Start MeridianDesk (network intake).bat</b>. The window shows an address like <code>http://192.168.1.20:8765/intake</code>. Open that on any device on the same Wi-Fi. Those devices can only see and submit intake forms; the rest of the app stays private to this computer.</p>
       <p class="small">Windows may ask to allow Python through the firewall the first time: allow it on <b>Private</b> networks only.</p></div>
@@ -664,6 +675,8 @@ async function settingsView() {
       <p class="small">Patient health information is stored in <code>data/meridiandesk.db</code> on this computer, not in the cloud. Protect it: turn on BitLocker (or Device Encryption), use a Windows password, and keep backups encrypted. Check your local health-privacy rules (e.g. HIPAA, PIPEDA, GDPR) for record-keeping requirements.</p></div>
   </div>`;
   $("#sf").onsubmit = async (e) => { e.preventDefault(); await api("settings", { method: "PUT", body: { practice_name: e.target.practice_name.value, practitioner: e.target.practitioner.value } }); $("#practice-name").textContent = e.target.practice_name.value; toast("Saved"); };
+  $("#fi").onchange = async (e) => { await api("settings", { method: "PUT", body: { fetch_images: e.target.checked ? "1" : "0" } }); toast("Saved"); };
+  $("#dlall").onclick = (e) => downloadAllHerbPhotos(e.target, $("#dlout"));
   $("#bk").onclick = async () => { const r = await api("backup", { method: "POST" }); toast(`Backup saved: ${r.file}`); settingsView(); };
   $("#ex").onclick = async () => {
     const data = await api("export");

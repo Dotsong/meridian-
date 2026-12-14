@@ -51,6 +51,14 @@ Fonts            Fraunces (headings) and Manrope (text), bundled in static/fonts
                  they work offline. Both are free under the SIL Open Font License.
 Theme            Auto / Light / Dark switch at the bottom of the sidebar. Auto follows
                  your Windows light/dark setting; your choice is remembered.
+Images           Herb pages show a photo of the plant/mineral/animal source from
+                 Wikimedia Commons (free licences, photographer credited). Each photo
+                 is downloaded once and stored in data\images, so it then works
+                 offline. Settings > "Download all herb photos" fetches them all.
+                 Upload your own photo for any herb, point or formula.
+                 Every herb, formula and point has a calligraphy panel of its Chinese
+                 characters (click to copy), points have a locator diagram with the
+                 channel traced, and patterns show their points on a body map.
 Search           The box at the top searches everything. Press "/" to jump to it.
 
 ------------------------------------------------------------

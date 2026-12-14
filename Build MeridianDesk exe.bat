@@ -38,7 +38,7 @@ echo [2/3] Packaging the app...
   --paths "%~dp0." ^
   --hidden-import seed_points --hidden-import seed_herbs --hidden-import seed_formulas ^
   --hidden-import seed_points_more --hidden-import seed_points_more2 --hidden-import seed_herbs_more ^
-  --hidden-import seed_formulas_more --hidden-import seed_patterns_more ^
+  --hidden-import seed_formulas_more --hidden-import seed_patterns_more --hidden-import seed_hanzi ^
   --distpath "%WORK%\dist" --workpath "%WORK%\build" --specpath "%WORK%" ^
   "%~dp0server.py"
 if errorlevel 1 goto fail

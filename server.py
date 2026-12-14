@@ -17,7 +17,11 @@ import socket
 import sqlite3
 import sys
 import threading
+import urllib.request
 import webbrowser
+import base64
+import re
+from urllib.parse import urlencode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -34,6 +38,7 @@ DATA_DIR = os.path.join(HOME, "data")
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 STATIC = os.path.join(BASE, "static")
 DB_PATH = os.path.join(DATA_DIR, "meridiandesk.db")
+IMAGE_DIR = os.path.join(DATA_DIR, "images")
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -106,7 +111,7 @@ CREATE TABLE IF NOT EXISTS intakes (
 
 CREATE TABLE IF NOT EXISTS points (
   id INTEGER PRIMARY KEY,
-  code TEXT UNIQUE, pinyin TEXT, english TEXT, meridian TEXT,
+  code TEXT UNIQUE, pinyin TEXT, hanzi TEXT, english TEXT, meridian TEXT,
   location TEXT, actions TEXT, indications TEXT, needling TEXT, cautions TEXT,
   tags TEXT, notes TEXT, source TEXT DEFAULT 'user'
 );
@@ -144,7 +149,7 @@ WRITABLE = {
     "entries": ["project_id", "kind", "date", "summary", "chief_complaint", "tongue", "pulse",
                 "diagnosis", "points", "herbs", "techniques", "response", "next_steps"],
     "intakes": ["kind", "status", "name", "email", "phone", "summary", "data", "client_id", "project_id"],
-    "points": ["code", "pinyin", "english", "meridian", "location", "actions", "indications",
+    "points": ["code", "pinyin", "hanzi", "english", "meridian", "location", "actions", "indications",
                "needling", "cautions", "tags", "notes"],
     "herbs": ["pinyin", "hanzi", "common", "pharmaceutical", "category", "nature", "flavor",
               "channels", "actions", "indications", "dosage", "cautions", "notes"],
@@ -157,7 +162,7 @@ SEARCH_COLS = {
     "clients": ["name", "email", "phone", "notes"],
     "projects": ["title", "description", "goals", "owner"],
     "intakes": ["name", "email", "summary", "data"],
-    "points": ["code", "pinyin", "english", "meridian", "actions", "indications", "tags", "notes"],
+    "points": ["code", "pinyin", "hanzi", "english", "meridian", "actions", "indications", "tags", "notes"],
     "herbs": ["pinyin", "hanzi", "common", "pharmaceutical", "category", "actions", "indications", "channels", "notes"],
     "formulas": ["pinyin", "hanzi", "english", "category", "ingredients", "actions", "indications", "notes"],
     "patterns": ["name", "organ", "signs", "principle", "points", "formulas", "notes"],
@@ -187,12 +192,17 @@ def init_db():
     os.makedirs(BACKUP_DIR, exist_ok=True)
     con = connect()
     con.executescript(SCHEMA)
+    # migrations for databases created by earlier versions
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(points)")}
+    if "hanzi" not in cols:
+        con.execute("ALTER TABLE points ADD COLUMN hanzi TEXT")
+    os.makedirs(IMAGE_DIR, exist_ok=True)
     seed(con)
     con.commit()
     con.close()
 
 
-SEED_VERSION = 2
+SEED_VERSION = 3
 
 
 def seed(con):
@@ -210,6 +220,8 @@ def seed(con):
         seed_v1(con)
     if ver < 2:
         seed_v2(con)
+    if ver < 3:
+        seed_v3(con)
     con.execute("INSERT OR REPLACE INTO settings VALUES ('seed_version', ?)", (str(SEED_VERSION),))
 
 
@@ -233,6 +245,13 @@ def _insert_library(con, points, herbs, formulas, patterns):
             "formulas,source) VALUES (?,?,?,?,?,?,?,?,?,'seed')",
             (p["name"], p["organ"], p["category"], p["signs"], p["tongue"], p["pulse"],
              p["principle"], p["points"], p["formulas"]))
+
+
+def seed_v3(con):
+    """Chinese characters for every acupuncture point (only fills blanks)."""
+    from seed_hanzi import POINT_HANZI
+    con.executemany("UPDATE points SET hanzi=? WHERE code=? AND (hanzi IS NULL OR hanzi='')",
+                    [(hz, code) for code, hz in POINT_HANZI.items()])
 
 
 def seed_v2(con):
@@ -329,7 +348,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def read_json(self):
         n = int(self.headers.get("Content-Length") or 0)
-        if n > 5_000_000:
+        if n > 15_000_000:
             raise ApiError(413, "Request too large")
         raw = self.rfile.read(n) if n else b"{}"
         try:
@@ -404,6 +423,8 @@ class Handler(BaseHTTPRequestHandler):
             if method != "GET" and "application/json" not in (self.headers.get("Content-Type") or ""):
                 raise ApiError(415, "JSON required")
 
+            if len(parts) >= 4 and parts[1] == "images":
+                return self.images(method, parts[2:], q)
             con = connect()
             try:
                 result = self.api(con, method, parts[1:], q)
@@ -420,6 +441,99 @@ class Handler(BaseHTTPRequestHandler):
             import traceback
             traceback.print_exc()
             self.send_json({"error": str(e)}, 500)
+
+    # ---------- images ----------
+    def send_file(self, path):
+        with open(path, "rb") as fh:
+            data = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", mimetypes.guess_type(path)[0] or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def images(self, method, parts, q):
+        kind = parts[0]
+        if kind not in IMAGE_TYPES or not parts[1].isdigit():
+            raise ApiError(404, "Not found")
+        rid = int(parts[1])
+        os.makedirs(IMAGE_DIR, exist_ok=True)
+        user, wm, meta_path = _img_files(kind, rid)
+        meta = _read_meta(meta_path)
+        if len(parts) == 3 and parts[2] == "meta" and method == "GET":
+            out = dict(meta.get("user") and {"source": "user"} or meta.get("wm") or {})
+            out["has_user"] = bool(user)
+            out["has_wm"] = bool(wm)
+            return self.send_json(out)
+        if method == "GET":
+            if user:
+                return self.send_file(user)
+            if wm:
+                return self.send_file(wm)
+            if q.get("fetch") and kind == "herbs":
+                con = connect()
+                try:
+                    on = (con.execute("SELECT value FROM settings WHERE key='fetch_images'").fetchone() or {"value": "1"})["value"]
+                    row = con.execute("SELECT * FROM herbs WHERE id=?", (rid,)).fetchone()
+                finally:
+                    con.close()
+                if on != "0" and row:
+                    missed = meta.get("missing")
+                    recent = missed and (dt.datetime.now() - dt.datetime.fromisoformat(missed)).days < 7
+                    if not recent or q.get("retry"):
+                        with _fetch_guard:
+                            lock = _fetch_locks.setdefault(f"{kind}-{rid}", threading.Lock())
+                        with lock:
+                            user, wm, _ = _img_files(kind, rid)
+                            if not wm:
+                                try:
+                                    got = fetch_wikimedia(herb_image_query(row))
+                                except Exception as e:  # offline, blocked, API change...
+                                    sys.stderr.write(f"Image lookup failed for {row['pinyin']}: {e}\n")
+                                    raise ApiError(504, "Could not reach Wikimedia (are you online?)")
+                                if got:
+                                    body, ext, wmeta = got
+                                    wm = os.path.join(IMAGE_DIR, f"{kind}-{rid}-wm.{ext}")
+                                    with open(wm, "wb") as fh:
+                                        fh.write(body)
+                                    meta["wm"] = wmeta
+                                    meta.pop("missing", None)
+                                else:
+                                    meta["missing"] = dt.datetime.now().isoformat(timespec="seconds")
+                                _write_meta(meta_path, meta)
+                            if wm:
+                                return self.send_file(wm)
+            raise ApiError(404, "No image")
+        if not self.is_local():
+            raise ApiError(403, "Forbidden")
+        if method == "POST":
+            body = self.read_json()
+            m = re.match(r"data:(image/[a-z+]+);base64,(.*)$", body.get("data", ""), re.S)
+            if not m or m.group(1) not in IMAGE_EXT:
+                raise ApiError(400, "Please choose a JPG, PNG, WebP or GIF image")
+            raw = base64.b64decode(m.group(2))
+            if len(raw) > 10_000_000:
+                raise ApiError(413, "Image is larger than 10 MB")
+            if user:
+                os.remove(user)
+            path = os.path.join(IMAGE_DIR, f"{kind}-{rid}-user.{IMAGE_EXT[m.group(1)]}")
+            with open(path, "wb") as fh:
+                fh.write(raw)
+            meta["user"] = {"uploaded": dt.datetime.now().isoformat(timespec="seconds"), "name": body.get("name", "")}
+            _write_meta(meta_path, meta)
+            return self.send_json({"ok": True}, 201)
+        if method == "DELETE":
+            which = q.get("which", "user")
+            if which == "user" and user:
+                os.remove(user)
+                meta.pop("user", None)
+            if which == "wm" and wm:
+                os.remove(wm)
+                meta.pop("wm", None)
+            _write_meta(meta_path, meta)
+            return self.send_json({"ok": True})
+        raise ApiError(405, "Method not allowed")
 
     # ---------- public intake ----------
     def public_info(self):
@@ -466,7 +580,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {r["key"]: r["value"] for r in con.execute("SELECT * FROM settings")}
             if method == "PUT":
                 for k, v in self.read_json().items():
-                    if k in ("practice_name", "practitioner", "default_owner"):
+                    if k in ("practice_name", "practitioner", "default_owner", "fetch_images"):
                         con.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, str(v)))
                 return {"ok": True}
         if head == "backup":
@@ -719,6 +833,101 @@ class Handler(BaseHTTPRequestHandler):
                 out["formulas"] = rows(con.execute(
                     f"SELECT * FROM formulas WHERE LOWER(pinyin) IN ({','.join('?' * len(names))})", names))
         return out
+
+
+IMAGE_TYPES = ("herbs", "points", "formulas", "patterns")
+IMAGE_EXT = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif"}
+WM_UA = "MeridianDesk/1.0 (local practice software; https://github.com/Dotsong/meridian-)"
+_fetch_locks = {}
+_fetch_guard = threading.Lock()
+
+
+def _img_files(kind, rid):
+    """Return (user_image, wikimedia_image, meta_path) for an entry, existing files only for images."""
+    base = os.path.join(IMAGE_DIR, f"{kind}-{rid}")
+    found = {"user": None, "wm": None}
+    if os.path.isdir(IMAGE_DIR):
+        for name in os.listdir(IMAGE_DIR):
+            stem, _, ext = name.rpartition(".")
+            if stem == f"{kind}-{rid}-user" and ext != "json":
+                found["user"] = os.path.join(IMAGE_DIR, name)
+            elif stem == f"{kind}-{rid}-wm" and ext != "json":
+                found["wm"] = os.path.join(IMAGE_DIR, name)
+    return found["user"], found["wm"], base + ".json"
+
+
+def _read_meta(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_meta(path, meta):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, ensure_ascii=False)
+
+
+def _wm_get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": WM_UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _strip_html(t):
+    return re.sub(r"<[^>]+>", "", t or "").strip()
+
+
+def fetch_wikimedia(query):
+    """Find the free-licensed lead image of a Wikipedia article and download a thumbnail.
+    Returns (bytes, ext, meta) or None. Only images Wikipedia marks as freely licensed are used."""
+    api = "https://en.wikipedia.org/w/api.php?"
+    params = {"action": "query", "format": "json", "redirects": 1, "titles": query,
+              "prop": "pageimages", "piprop": "name", "pilicense": "free"}
+    data = json.loads(_wm_get(api + urlencode(params)))
+    page = next(iter(data.get("query", {}).get("pages", {}).values()), {})
+    name, article = page.get("pageimage"), page.get("title")
+    if not name:
+        params = {"action": "query", "format": "json", "generator": "search", "gsrsearch": query, "gsrlimit": 1,
+                  "prop": "pageimages", "piprop": "name", "pilicense": "free"}
+        data = json.loads(_wm_get(api + urlencode(params)))
+        page = next(iter(data.get("query", {}).get("pages", {}).values()), {})
+        name, article = page.get("pageimage"), page.get("title")
+    if not name:
+        return None
+    for host in ("https://commons.wikimedia.org", "https://en.wikipedia.org"):
+        params = {"action": "query", "format": "json", "titles": "File:" + name, "prop": "imageinfo",
+                  "iiprop": "url|extmetadata|mime", "iiurlwidth": 800}
+        info = json.loads(_wm_get(host + "/w/api.php?" + urlencode(params)))
+        fpage = next(iter(info.get("query", {}).get("pages", {}).values()), {})
+        if fpage.get("imageinfo"):
+            ii = fpage["imageinfo"][0]
+            break
+    else:
+        return None
+    url = ii.get("thumburl") or ii.get("url")
+    body = _wm_get(url, timeout=30)
+    ext = url.rsplit(".", 1)[-1].lower()
+    ext = {"jpeg": "jpg"}.get(ext, ext)
+    if ext not in ("jpg", "png", "webp", "gif"):
+        ext = "jpg"
+    em = ii.get("extmetadata", {})
+    meta = {
+        "source": "wikimedia", "query": query, "article": article,
+        "article_url": "https://en.wikipedia.org/wiki/" + (article or "").replace(" ", "_"),
+        "file": name, "file_url": ii.get("descriptionurl"),
+        "artist": _strip_html(em.get("Artist", {}).get("value")) or "Unknown",
+        "license": _strip_html(em.get("LicenseShortName", {}).get("value")),
+        "license_url": _strip_html(em.get("LicenseUrl", {}).get("value")),
+        "fetched": dt.datetime.now().isoformat(timespec="seconds"),
+    }
+    return body, ext, meta
+
+
+def herb_image_query(row):
+    from seed_hanzi import HERB_IMAGE_QUERY
+    return HERB_IMAGE_QUERY.get(row["pinyin"]) or (row["common"] or row["pharmaceutical"] or row["pinyin"])
 
 
 def lan_ip():
