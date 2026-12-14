@@ -142,6 +142,8 @@ async function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const key = parts[0] === "library" ? parts.slice(0, 2).join("/") : parts[0] || "";
   $$("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === key));
+  // Chinese medicine sections: no project/intake buttons, search docked at the bottom
+  document.body.dataset.area = /^(library|diagnose)/.test(key) ? "tcm" : "work";
   $("#gresults").hidden = true;
   view().innerHTML = `<p class="muted">Loading...</p>`;
   try {

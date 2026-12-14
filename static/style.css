@@ -636,6 +636,23 @@ legend { font: 600 16px var(--serif); padding: 0 6px; }
 }
 @media (max-width: 980px) { .pm-figure { flex-direction: column; } .pm-side { flex-direction: row; } }
 
+/* ---------- Chinese medicine sections: search docked at the bottom, content moves up ---------- */
+body[data-area="tcm"] .topbar .btn, body[data-area="tcm"] .topbar .grow { display: none; }
+body[data-area="tcm"] .topbar {
+  position: fixed; left: 232px; right: 0; bottom: 0; z-index: 40; margin: 0; padding: 10px 32px;
+  background: color-mix(in srgb, var(--paper) 88%, transparent); backdrop-filter: blur(8px);
+  border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(20, 30, 28, .06); justify-content: center;
+}
+body[data-area="tcm"] .topbar .search { max-width: 720px; }
+body[data-area="tcm"] .results { top: auto; bottom: 46px; max-height: 60vh; transform-origin: bottom; }
+body[data-area="tcm"] .main { padding-top: 18px; padding-bottom: 84px; }
+body[data-area="tcm"] .lib .listpane { top: 12px; max-height: calc(100vh - 110px); }
+body[data-area="tcm"] .dx-pick { top: 12px; max-height: calc(100vh - 100px); }
+body[data-area="tcm"] .dx-plan { bottom: 72px; }
+body[data-area="tcm"] .toast { bottom: 76px; }
+@media (max-width: 980px) { body[data-area="tcm"] .topbar { left: 0; padding: 8px 16px; } }
+@media print { body[data-area="tcm"] .topbar { display: none !important; } }
+
 @media print {
   .side, .topbar, .btn, .tabs, .no-print { display: none !important; }
   .app { display: block; }
