@@ -86,9 +86,19 @@ To let patients fill in the form on a tablet or phone in your office:
   - If Windows asks about the firewall, allow Python on PRIVATE networks only.
 
 Importing from an email or message:
-  - Intake inbox -> "Import from email / text". Paste an email, text
+  - Intake inbox -> "Import email, text or PDF". Paste an email, text
     message, voicemail transcript, web-form notification or referral
-    letter, or drop in a .txt / .eml file (saved from Outlook or Gmail).
+    letter, or drop in a file: .txt, .eml (saved from Outlook or Gmail),
+    a PDF, or a photo of a paper form (JPG/PNG).
+  - Scanned PDFs and photos are read with built-in text recognition (OCR),
+    on this computer, offline. It takes a few seconds per page. Typed
+    PDFs are read instantly. Check the text it read for misread words
+    before clicking "Read message". Clear, straight scans work best;
+    handwriting is usually not readable.
+  - Paper forms: ticked boxes are kept, unticked ones ignored, and a
+    "No" answer to a Yes/No question is not treated as a safety flag.
+    If the form has a signature line, the intake is marked "Consent
+    signed on paper" - check the signature on the paper form yourself.
   - MeridianDesk fills in the intake form from it (name, contact details,
     complaint, medications, allergies, safety flags such as pregnancy or
     blood thinners, and the ten questions). Filled fields are highlighted.
@@ -96,8 +106,8 @@ Importing from an email or message:
   - The original message is saved with the intake. Imported intakes are
     marked "Consent not yet signed" until the patient signs the form.
   - Parsing happens entirely on this computer; nothing is sent anywhere.
-  - Five made-up sample messages are in the  samples  folder and on the
-    import screen ("Add all 5 samples to inbox" to try it out). Delete the
+  - Six made-up samples are in the  samples  folder (five messages and a
+    scanned 2-page paper form as a PDF) and on the import screen ("Add all 5 samples to inbox" to try it out). Delete the
     sample intakes when you're done; they are tagged "Sample".
 
 ------------------------------------------------------------

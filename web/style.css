@@ -679,3 +679,8 @@ body[data-area="tcm"] .toast { bottom: 76px; }
   body { background: #fff; }
   :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --ink: #1d2626; --ink-2: #4a5552; --ink-3: #7c8582; --panel: #fff; --paper: #fff; --line: #e3dccd; --field: #fff; --link: #a9412a; color-scheme: light; }
 }
+.imp-busy { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; text-align: center; border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent); }
+.imp-busy .bar { width: 260px; }
+.imp-busy[hidden] { display: none !important; }
+#imp-docinfo { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--jade-soft); color: var(--ink); }

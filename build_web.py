@@ -152,7 +152,7 @@ def build_site():
         open(p, "w", encoding="utf-8", newline="\n").write(text)
     for f in ("demo.js", "demo.css"):
         shutil.copy(os.path.join(SRC, f), OUT)
-    shutil.copytree(os.path.join(SRC, "vendor"), os.path.join(OUT, "vendor"))
+    shutil.copytree(os.path.join(SRC, "vendor"), os.path.join(OUT, "vendor"), dirs_exist_ok=True)
     db = os.path.join(OUT, "demo.db")
     tmp = tempfile.mkdtemp()
     try:

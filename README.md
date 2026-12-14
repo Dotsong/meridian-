@@ -19,6 +19,15 @@ no cloud, no accounts.
 - **Dashboard** - animated organ clock, weekly treatments chart, project status.
 - Light / dark theme, animations (respecting reduced-motion), daily backups.
 
+## Intake import
+
+Intake inbox → *Import email, text or PDF* turns an email, text message, letter,
+typed or **scanned PDF**, or photo of a paper form into a pre-filled intake form.
+Scans are read with [Tesseract.js](https://github.com/naptha/tesseract.js) OCR and PDFs
+with [pdf.js](https://github.com/mozilla/pdf.js) (both Apache-2.0), bundled in
+`static/vendor`, so it works offline and nothing leaves the computer. Test files are in
+`samples/` (`tools/make_scan_sample.py` regenerates the scanned PDF).
+
 ## Run
 
 Requires Python 3.10+ (standard library only).

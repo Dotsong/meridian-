@@ -26,6 +26,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 mimetypes.add_type("font/woff2", ".woff2")
+# Windows' registry sometimes maps these wrongly; browsers refuse modules/wasm with the wrong type
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/javascript", ".mjs")
+mimetypes.add_type("application/wasm", ".wasm")
 if getattr(sys, "frozen", False):
     # Running as MeridianDesk.exe (PyInstaller): bundled files are unpacked to a temp
     # folder, but the database must live permanently next to the .exe.

@@ -227,7 +227,7 @@ async function intakesView() {
   const list = await api(`intakes?status=${IS.status}&kind=${IS.kind}`);
   view().innerHTML = `
   <div class="page-head"><div><h1>Intake inbox</h1><p>Forms submitted by patients, clients and staff. Review, then turn them into projects.</p></div>
-    <div class="row"><button class="btn primary" id="imp-open">Import from email / text</button><a class="btn" href="/intake?kind=patient" target="_blank">Patient form</a><a class="btn" href="/intake?kind=client_request" target="_blank">Request form</a><a class="btn" href="/intake?kind=practice" target="_blank">Practice idea</a></div></div>
+    <div class="row"><button class="btn primary" id="imp-open">Import email, text or PDF</button><a class="btn" href="/intake?kind=patient" target="_blank">Patient form</a><a class="btn" href="/intake?kind=client_request" target="_blank">Request form</a><a class="btn" href="/intake?kind=practice" target="_blank">Practice idea</a></div></div>
   <div class="row" style="margin-bottom:12px">
     <div class="seg" id="st">${["new", "reviewing", "accepted", "declined", ""].map((s) => `<button data-v="${s}" class="${IS.status === s ? "on" : ""}">${s ? lab("status", s) : "All"}</button>`).join("")}</div>
     <div class="seg" id="kd">${[["", "All types"], ["patient", "Patients"], ["client_request", "Requests"], ["practice", "Practice"]].map(([v, t]) => `<button data-v="${v}" class="${IS.kind === v ? "on" : ""}">${t}</button>`).join("")}</div>
@@ -247,9 +247,10 @@ function intakeSafetyHtml(answers) {
   return `<div class="caution"><b>Safety flags:</b> ${flags.map(h).join(" · ")}</div>`;
 }
 function answersHtml(kind, answers) {
-  const hidden = ["original_text", "import_source", "sample", "_age"];
-  const src = answers.import_source ? `<div class="row small" style="margin-bottom:10px"><span class="pill client">${h(answers.import_source)}</span>${answers.consent ? "" : `<span class="pill high">Consent not yet signed</span>`}</div>` : "";
-  const orig = answers.original_text ? `<details class="orig"><summary>Original message</summary><pre>${h(answers.original_text)}</pre></details>` : "";
+  const hidden = ["original_text", "import_source", "sample", "_age", "paper_consent"];
+  const consentPill = answers.consent ? "" : answers.paper_consent ? `<span class="pill planned" title="Check the signature on the original paper form">${h(answers.paper_consent)}</span>` : `<span class="pill high">Consent not yet signed</span>`;
+  const src = answers.import_source ? `<div class="row small" style="margin-bottom:10px"><span class="pill client">${h(answers.import_source)}</span>${consentPill}</div>` : "";
+  const orig = answers.original_text ? `<details class="orig"><summary>${/scan|pdf|photo/i.test(answers.import_source || "") ? "Text read from the document" : "Original message"}</summary><pre>${h(answers.original_text)}</pre></details>` : "";
   return src + `<dl class="kv">${Object.entries(answers).filter(([k, v]) => v !== "" && v != null && !hidden.includes(k)).map(([k, v]) => `<dt>${h(intakeLabel(kind, k))}</dt><dd>${h(v)}</dd>`).join("")}</dl>` + orig;
 }
 
