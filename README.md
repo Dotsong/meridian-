@@ -34,6 +34,23 @@ To build a standalone `MeridianDesk.exe`, double-click `Build MeridianDesk exe.b
 Data is stored in `data/meridiandesk.db` (git-ignored). See `README.txt` for the
 full user guide.
 
+## Online demo (Vercel)
+
+`web/` is a static showcase of the app that any static host can serve. A service
+worker (`web_src/sw.js`) answers the app's `/api/` requests inside the visitor's
+browser using SQLite compiled to WebAssembly ([sql.js](https://github.com/sql-js/sql.js),
+MIT licence), starting from a database of fictional sample data
+(`web_src/demo_data.py`). Each visitor's changes stay in their own browser and
+can be cleared with **Reset demo**. Herb photos are fetched by the visitor's
+browser from Wikipedia/Wikimedia Commons.
+
+Deploy: import this repository in Vercel and keep the defaults. `vercel.json`
+serves the `web/` folder with no build step, and `.vercelignore` uploads only that folder.
+
+Rebuild after changing the app: `python build_web.py` (needs Node.js), then commit `web/`.
+
+The demo is a showcase only. Don't use a hosted copy for real patient records.
+
 ## Disclaimer
 
 The Chinese medicine library is reference material for trained practitioners.
