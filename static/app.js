@@ -209,14 +209,15 @@ async function intakesView() {
   const list = await api(`intakes?status=${IS.status}&kind=${IS.kind}`);
   view().innerHTML = `
   <div class="page-head"><div><h1>Intake inbox</h1><p>Forms submitted by patients, clients and staff. Review, then turn them into projects.</p></div>
-    <div class="row"><a class="btn" href="/intake?kind=patient" target="_blank">Patient form</a><a class="btn" href="/intake?kind=client_request" target="_blank">Request form</a><a class="btn" href="/intake?kind=practice" target="_blank">Practice idea</a></div></div>
+    <div class="row"><button class="btn primary" id="imp-open">Import from email / text</button><a class="btn" href="/intake?kind=patient" target="_blank">Patient form</a><a class="btn" href="/intake?kind=client_request" target="_blank">Request form</a><a class="btn" href="/intake?kind=practice" target="_blank">Practice idea</a></div></div>
   <div class="row" style="margin-bottom:12px">
     <div class="seg" id="st">${["new", "reviewing", "accepted", "declined", ""].map((s) => `<button data-v="${s}" class="${IS.status === s ? "on" : ""}">${s ? lab("status", s) : "All"}</button>`).join("")}</div>
     <div class="seg" id="kd">${[["", "All types"], ["patient", "Patients"], ["client_request", "Requests"], ["practice", "Practice"]].map(([v, t]) => `<button data-v="${v}" class="${IS.kind === v ? "on" : ""}">${t}</button>`).join("")}</div>
   </div>
   ${list.length ? `<table class="tbl"><thead><tr><th>Received</th><th>Type</th><th>Name</th><th>Summary</th><th>Status</th></tr></thead><tbody>
-    ${list.map((i) => `<tr class="click" data-id="${i.id}"><td class="muted">${fmtDate(i.submitted_at)}</td><td>${pill("kind", i.kind)}</td><td><b>${h(i.name)}</b><div class="muted small">${h(i.email || "")}</div></td><td>${h((i.summary || "").slice(0, 120))}</td><td>${pill("status", i.status)}</td></tr>`).join("")}
+    ${list.map((i) => `<tr class="click" data-id="${i.id}"><td class="muted">${fmtDate(i.submitted_at)}</td><td>${pill("kind", i.kind)}</td><td><b>${h(i.name)}</b>${/"sample":\s*"yes"/.test(i.data || "") ? ' <span class="pill" title="Demo data from the sample messages">sample</span>' : ""}<div class="muted small">${h(i.email || "")}</div></td><td>${h((i.summary || "").slice(0, 120))}</td><td>${pill("status", i.status)}</td></tr>`).join("")}
   </tbody></table>` : `<div class="card empty">Nothing here.</div>`}`;
+  $("#imp-open").onclick = () => openIntakeImport();
   $$("#st button").forEach((b) => b.onclick = () => { IS.status = b.dataset.v; intakesView(); });
   $$("#kd button").forEach((b) => b.onclick = () => { IS.kind = b.dataset.v; intakesView(); });
   $$("tr.click").forEach((r) => r.onclick = () => location.hash = `#/intakes/${r.dataset.id}`);
@@ -228,7 +229,10 @@ function intakeSafetyHtml(answers) {
   return `<div class="caution"><b>Safety flags:</b> ${flags.map(h).join(" · ")}</div>`;
 }
 function answersHtml(kind, answers) {
-  return `<dl class="kv">${Object.entries(answers).filter(([k, v]) => v !== "" && v != null).map(([k, v]) => `<dt>${h(intakeLabel(kind, k))}</dt><dd>${h(v)}</dd>`).join("")}</dl>`;
+  const hidden = ["original_text", "import_source", "sample", "_age"];
+  const src = answers.import_source ? `<div class="row small" style="margin-bottom:10px"><span class="pill client">${h(answers.import_source)}</span>${answers.consent ? "" : `<span class="pill high">Consent not yet signed</span>`}</div>` : "";
+  const orig = answers.original_text ? `<details class="orig"><summary>Original message</summary><pre>${h(answers.original_text)}</pre></details>` : "";
+  return src + `<dl class="kv">${Object.entries(answers).filter(([k, v]) => v !== "" && v != null && !hidden.includes(k)).map(([k, v]) => `<dt>${h(intakeLabel(kind, k))}</dt><dd>${h(v)}</dd>`).join("")}</dl>` + orig;
 }
 
 async function intakeDetail(id) {

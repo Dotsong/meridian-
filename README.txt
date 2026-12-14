@@ -85,6 +85,21 @@ To let patients fill in the form on a tablet or phone in your office:
     intake form; everything else stays private to this computer.
   - If Windows asks about the firewall, allow Python on PRIVATE networks only.
 
+Importing from an email or message:
+  - Intake inbox -> "Import from email / text". Paste an email, text
+    message, voicemail transcript, web-form notification or referral
+    letter, or drop in a .txt / .eml file (saved from Outlook or Gmail).
+  - MeridianDesk fills in the intake form from it (name, contact details,
+    complaint, medications, allergies, safety flags such as pregnancy or
+    blood thinners, and the ten questions). Filled fields are highlighted.
+    Check and correct everything, then click "Create intake".
+  - The original message is saved with the intake. Imported intakes are
+    marked "Consent not yet signed" until the patient signs the form.
+  - Parsing happens entirely on this computer; nothing is sent anywhere.
+  - Five made-up sample messages are in the  samples  folder and on the
+    import screen ("Add all 5 samples to inbox" to try it out). Delete the
+    sample intakes when you're done; they are tagged "Sample".
+
 ------------------------------------------------------------
 YOUR DATA AND BACKUPS
 ------------------------------------------------------------
