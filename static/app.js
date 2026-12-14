@@ -295,7 +295,7 @@ async function projectsView() {
     $$("tr.click", body).forEach((r) => r.onclick = () => location.hash = `#/projects/${r.dataset.id}`);
     return;
   }
-  body.innerHTML = `<div class="board" style="grid-template-columns:repeat(4,minmax(220px,1fr))">${BOARD.map((s) => {
+  body.innerHTML = `<div class="board">${BOARD.map((s) => {
     const items = list.filter((p) => p.status === s);
     return `<div class="col" data-s="${s}"><h4>${lab("status", s)}<span>${items.length}</span></h4>${items.map((p) => `
       <div class="kcard" draggable="true" data-id="${p.id}">${pill("kind", p.kind)} ${p.priority !== "normal" ? pill("x", p.priority) : ""}
