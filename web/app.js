@@ -145,7 +145,10 @@ async function route() {
   // Chinese medicine sections: no project/intake buttons, search docked at the bottom
   document.body.dataset.area = /^(library|diagnose)/.test(key) ? "tcm" : "work";
   $("#gresults").hidden = true;
-  view().innerHTML = `<p class="muted">Loading...</p>`;
+  // Moving between entries of the same library list: keep the list's scroll position
+  const sameLib = parts[0] === "library" && view().dataset.section === key && $(".lib .items");
+  const keep = sameLib ? { list: $(".lib .items").scrollTop, y: window.scrollY } : null;
+  if (!sameLib) view().innerHTML = `<p class="muted">Loading...</p>`;
   try {
     switch (parts[0]) {
       case undefined: await dashboardView(); break;
@@ -158,6 +161,7 @@ async function route() {
       default: view().innerHTML = `<p>Page not found.</p>`;
     }
   } catch (e) { console.error(e); view().innerHTML = `<div class="card">Could not load this page: ${h(e.message)}</div>`; }
+  if (keep) restoreLibScroll(keep);
   // Page transition: replay the entrance animation when the section changes
   const v = view();
   if (v.dataset.section !== key) {
@@ -165,6 +169,20 @@ async function route() {
     clearTimeout(v._enterT); v._enterT = setTimeout(() => v.classList.remove("enter"), 900);
   }
   refreshBadge();
+}
+function restoreLibScroll(keep) {
+  const items = $(".lib .items"), detail = $(".lib .detail");
+  if (!items) return;
+  items.scrollTop = keep.list;
+  const on = $(".item.on", items);
+  if (on && (on.offsetTop < items.scrollTop || on.offsetTop + on.offsetHeight > items.scrollTop + items.clientHeight))
+    items.scrollTop = on.offsetTop - items.clientHeight / 3;
+  if (!detail) return;
+  const stacked = getComputedStyle($(".lib .listpane")).position !== "sticky";
+  const top = detail.getBoundingClientRect().top + window.scrollY - 12;
+  // Side by side: stay put, but don't leave the new entry's heading above the screen.
+  // Stacked (narrow window): bring the entry into view below the list.
+  window.scrollTo({ top: stacked ? top : Math.min(keep.y, top), behavior: "instant" });
 }
 async function refreshBadge() {
   const d = await api("intakes?status=new&limit=500").catch(() => []);

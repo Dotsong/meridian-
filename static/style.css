@@ -198,7 +198,7 @@ table.tbl { width: 100%; border-collapse: collapse; background: var(--panel); bo
 .lib { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
 .lib .listpane { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; position: sticky; top: 16px; max-height: calc(100vh - 140px); display: flex; flex-direction: column; }
 .lib .filters { padding: 10px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
-.lib .items { overflow-y: auto; }
+.lib .items { overflow-y: auto; position: relative; }
 .lib .item { display: block; padding: 9px 12px; border-bottom: 1px solid var(--line); color: var(--ink); }
 .lib .item:hover { background: var(--hover); text-decoration: none; }
 .lib .item.on { background: var(--accent-soft); }
