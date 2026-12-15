@@ -148,7 +148,12 @@ async function route() {
   // Moving between entries of the same library list: keep the list's scroll position
   const sameLib = parts[0] === "library" && view().dataset.section === key && $(".lib .items");
   const keep = sameLib ? { list: $(".lib .items").scrollTop, y: window.scrollY } : null;
-  if (!sameLib) view().innerHTML = `<p class="muted">Loading...</p>`;
+  // Redrawing the page you're already on (after a drag, a save, a status change...): keep the old
+  // content until the new one is ready and stay at the same scroll position.
+  const samePage = location.hash === route.lastHash && view().dataset.section === key;
+  route.lastHash = location.hash;
+  const y0 = window.scrollY;
+  if (!sameLib && !samePage) view().innerHTML = `<p class="muted">Loading...</p>`;
   try {
     switch (parts[0]) {
       case undefined: await dashboardView(); break;
@@ -169,6 +174,7 @@ async function route() {
     }
   } catch (e) { console.error(e); view().innerHTML = `<div class="card">Could not load this page: ${h(e.message)}</div>`; }
   if (keep) restoreLibScroll(keep);
+  else if (samePage) window.scrollTo({ top: y0, behavior: "instant" });
   // Page transition: replay the entrance animation when the section changes
   const v = view();
   if (v.dataset.section !== key) {
