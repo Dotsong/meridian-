@@ -200,6 +200,22 @@ CREATE TABLE IF NOT EXISTS tax_payments (
   created_at TEXT DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS ix_invoices_client ON invoices(client_id);
+
+-- ---------- scheduling ----------
+CREATE TABLE IF NOT EXISTS appointments (
+  id INTEGER PRIMARY KEY,
+  client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  title TEXT,                           -- used for meetings / blocked time without a patient
+  kind TEXT DEFAULT 'follow_up',        -- initial | follow_up | herbal | checkin | meeting | workshop | blocked
+  status TEXT DEFAULT 'scheduled',      -- waiting | scheduled | confirmed | checked_in | completed | no_show | cancelled
+  start TEXT, "end" TEXT,               -- local time 'YYYY-MM-DDTHH:MM'; empty while on the waiting list
+  duration INTEGER DEFAULT 60,          -- minutes
+  room TEXT, notes TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS ix_appt_start ON appointments(start);
+CREATE INDEX IF NOT EXISTS ix_appt_client ON appointments(client_id);
 CREATE INDEX IF NOT EXISTS ix_payments_client ON payments(client_id);
 """
 
@@ -227,6 +243,7 @@ WRITABLE = {
     "expenses": ["date", "vendor", "category", "description", "amount_cents", "method", "deductible",
                  "receipt", "notes"],
     "tax_payments": ["date", "tax_year", "period", "agency", "kind", "amount_cents", "confirmation", "notes"],
+    "appointments": ["client_id", "project_id", "title", "kind", "status", "start", "end", "duration", "room", "notes"],
 }
 SEARCH_COLS = {
     "clients": ["name", "email", "phone", "notes"],
@@ -240,6 +257,7 @@ SEARCH_COLS = {
     "payments": ["payer", "reference", "notes"],
     "expenses": ["vendor", "category", "description", "notes"],
     "tax_payments": ["agency", "period", "confirmation", "notes"],
+    "appointments": ["title", "notes", "room"],
 }
 ORDER = {
     "clients": "name COLLATE NOCASE",
@@ -256,6 +274,7 @@ ORDER = {
     "payments": "date DESC, id DESC",
     "expenses": "date DESC, id DESC",
     "tax_payments": "date DESC, id DESC",
+    "appointments": "start IS NULL, start, id",
 }
 
 
@@ -264,7 +283,9 @@ SETTING_KEYS = ("practice_name", "practitioner", "default_owner", "fetch_images"
                 "billing_prices", "sales_tax_rate", "payment_terms", "invoice_prefix", "practice_address",
                 "practice_phone", "practice_email", "invoice_footer",
                 # practice taxes
-                "tax_profile", "tax_set_aside_pct")
+                "tax_profile", "tax_set_aside_pct",
+                # scheduling
+                "sched_hours", "sched_slot", "sched_days", "sched_rooms", "sched_durations")
 
 
 def connect():
@@ -762,6 +783,11 @@ class Handler(BaseHTTPRequestHandler):
             if key in q and q[key] != "" and key in WRITABLE[table]:
                 where.append(f"{key}=?")
                 args.append(q[key])
+        if table == "appointments":           # date range: ?from=YYYY-MM-DD&to=YYYY-MM-DD (to is exclusive)
+            if q.get("from"):
+                where.append("start >= ?"); args.append(q["from"])
+            if q.get("to"):
+                where.append("start < ?"); args.append(q["to"])
         sql = f"SELECT * FROM {table}"
         if table == "projects":
             sql = ("SELECT p.*, c.name AS client_name, "
@@ -839,6 +865,9 @@ class Handler(BaseHTTPRequestHandler):
         }[pkind]
         for i, t in enumerate(starter):
             con.execute("INSERT INTO tasks(project_id,title,sort) VALUES (?,?,?)", (pid, t, i))
+        if pkind == "patient_case":       # new patient goes on the waiting list, ready to drag onto the calendar
+            con.execute("INSERT INTO appointments(client_id,project_id,kind,status,duration,notes) VALUES (?,?,?,?,?,?)",
+                        (client_id, pid, "initial", "waiting", 90, f"From intake #{iid}"))
         con.execute("UPDATE intakes SET status='accepted', client_id=?, project_id=? WHERE id=?",
                     (client_id, pid, iid))
         return {"project_id": pid, "client_id": client_id}

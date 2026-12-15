@@ -19,6 +19,13 @@ no cloud, no accounts.
 - **Dashboard** - animated organ clock, weekly treatments chart, project status.
 - Light / dark theme, animations (respecting reduced-motion), daily backups.
 
+## Schedule
+
+Calendar (day / week / month), timeline and list views. Drag patients from the side panel onto
+a time to book them, drag appointments between times and days (or resize them), and drag them on
+and off a waiting list; touch screens use press-and-hold. Day, month and 3-month summaries show
+the agenda, free times, utilisation, new patients, no-shows and busiest days and hours.
+
 ## Billing and practice taxes
 
 - **Billing**: a billing account per patient/client, invoices with a price list, sales tax on

@@ -102,6 +102,7 @@ def build_db(path):
                      json.dumps(a, ensure_ascii=False), stamp(off, "14:40:00")))
 
     build_billing(con, base, day, cid, pid)
+    build_schedule(con, base, day, cid, pid)
 
     con.execute("CREATE TABLE demo_images (kind TEXT, rid INTEGER, query TEXT, wm_src TEXT, wm_meta TEXT, "
                 "wm_none INTEGER DEFAULT 0, user_data TEXT, PRIMARY KEY(kind, rid))")
@@ -248,6 +249,87 @@ def build_billing(con, base, day, cid, pid):
                     (day(d), int(day(d)[:4]), "", "IRS", "estimated_income", amt, f"IRS-DEMO-{abs(d)}"))
     con.execute("INSERT INTO tax_payments(date,tax_year,period,agency,kind,amount_cents,confirmation) VALUES (?,?,?,?,?,?,?)",
                 (day(-75), int(day(-75)[:4]), "", "State sales tax", "sales", 4200, "ST-DEMO-1"))
+
+
+def build_schedule(con, base, day, cid, pid):
+    """Fictional appointments: the past visits behind the demo invoices (completed, with a few
+    no-shows and cancellations), the next four weeks of bookings, meetings, classes and a
+    waiting list. The service worker moves them in whole weeks so weekdays stay put."""
+    import random
+    rnd = random.Random(23)
+    for k, v in {"sched_hours": "08:30-18:30", "sched_slot": "30", "sched_days": "1,2,3,4,5,6", "sched_rooms": "Room 1, Room 2"}.items():
+        con.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, v))
+    case_of = {r[0]: r[1] for r in con.execute("SELECT client_id, id FROM projects WHERE kind='patient_case' AND client_id IS NOT NULL")}
+    pref = {}
+
+    def slot(name):
+        if name not in pref:
+            pref[name] = (rnd.choice([9, 10, 11, 13, 14, 15, 16, 17]), rnd.choice([0, 30]), rnd.choice(["Room 1", "Room 2"]))
+        return pref[name]
+
+    def when(off, hh, mm):
+        d = base + __import__("datetime").timedelta(days=off)
+        if d.weekday() == 6:                              # closed on Sundays
+            d -= __import__("datetime").timedelta(days=1)
+        return f"{d.isoformat()}T{hh:02d}:{mm:02d}"
+
+    def add(client, start, kind, status, dur, room="", title="", notes=""):
+        import datetime as _dt
+        s = _dt.datetime.fromisoformat(start)
+        con.execute("INSERT INTO appointments(client_id,project_id,title,kind,status,start,\"end\",duration,room,notes) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (cid.get(client) if client else None, case_of.get(cid.get(client)) if client else None, title, kind, status,
+                     start, (s + _dt.timedelta(minutes=dur)).strftime("%Y-%m-%dT%H:%M"), dur, room, notes))
+
+    # past visits: one per patient invoice
+    for name, d, first in con.execute(
+            "SELECT c.name, i.date, i.date = (SELECT MIN(date) FROM invoices j WHERE j.client_id=i.client_id) FROM invoices i "
+            "JOIN clients c ON c.id=i.client_id WHERE c.kind='patient' AND i.items NOT LIKE '%Instalment%' AND i.date <= ?", (day(0),)).fetchall():
+        hh, mm, room = slot(name)
+        off = (__import__("datetime").date.fromisoformat(d) - base).days
+        add(name, when(off, hh, mm), "initial" if first else "follow_up", "completed", 90 if first else 60, room)
+    # a few no-shows and late cancellations
+    for name, off in (("Ben Okafor", -21), ("Tara Quinn", -16), ("Omar Haddad", -45), ("Maya Thornton", -61)):
+        if name in cid:
+            hh, mm, room = slot(name); add(name, when(off, hh, mm), "follow_up", "no_show", 60, room)
+    for name, off in (("Elena Rossi", -18), ("Nina Alvarez", -33), ("Grace Liu", -26), ("Victor Lam", -9)):
+        if name in cid:
+            hh, mm, room = slot(name); add(name, when(off, hh, mm), "follow_up", "cancelled", 60, room, notes="Cancelled by patient")
+    # the next four weeks
+    weekly = ["Maya Thornton", "Ben Okafor", "Elena Rossi", "Aisha Rahman", "Carlos Mendes", "Hannah Kowal", "Jonah Pierce",
+              "Lena Fischer", "Nina Alvarez", "Sam Whitfield", "Tara Quinn", "Zoe Marchetti"]
+    for name in weekly:
+        if name not in cid:
+            continue
+        hh, mm, room = slot(name)
+        first = rnd.randint(1, 6)
+        for w in range(4 if name != "Ben Okafor" else 2):
+            off = first + 7 * w
+            st = "confirmed" if off <= 3 else "scheduled"
+            add(name, when(off, hh, mm), "follow_up", st, 60, room, notes="Herbal refill due" if name == "Elena Rossi" and w == 1 else "")
+        if name in ("Elena Rossi", "Maya Thornton"):
+            add(name, when(first + 2, 12, 0), "herbal", "scheduled", 30, "Room 2")
+    # today: a full-looking day with some visits already done
+    today_list = [("Maya Thornton", 9, 0, "completed"), ("Carlos Mendes", 10, 0, "completed"), ("Hannah Kowal", 11, 0, "checked_in"),
+                  ("Zoe Marchetti", 13, 30, "confirmed"), ("Jonah Pierce", 14, 30, "confirmed"), ("Lena Fischer", 16, 0, "scheduled")]
+    if base.weekday() != 6:
+        for name, hh, mm, st in today_list:
+            if name in cid:
+                add(name, f"{base.isoformat()}T{hh:02d}:{mm:02d}", "follow_up", st, 60, "Room 1" if hh % 2 else "Room 2")
+    # Walter Kim's first visit is already in the list above (his first invoice); next one with a safety note
+    add("Walter Kim", when(7, 17, 0), "follow_up", "scheduled", 60, "Room 1", notes="Warfarin: gentle needling only")
+    # meetings, classes, blocked time
+    for w in range(-8, 5):
+        off = w * 7 - base.weekday()           # Mondays
+        add(None, when(off, 8, 30), "meeting", "completed" if off < 0 else "scheduled", 30, title="Team huddle")
+    add("Northside Yoga Collective", when(8, 17, 0), "workshop", "scheduled", 90, title="Workshop 2: acupressure for stress", notes="At the studio")
+    add("Bright Path Tech", when(9, 9, 0), "workshop", "scheduled", 420, title="Corporate wellness day", notes="On site, 1 Innovation Way")
+    add(None, when(11, 12, 0), "blocked", "scheduled", 120, title="CEU webinar")
+    # waiting list
+    for name, kind, dur, note in (("Grace Liu", "follow_up", 60, "Back from travel; wants evenings"), ("Victor Lam", "follow_up", 60, "Call after the 20th"),
+                                  ("Ruth Abernathy", "initial", 90, "Returning patient, new complaint")):
+        if name in cid:
+            con.execute("INSERT INTO appointments(client_id,project_id,kind,status,duration,notes) VALUES (?,?,?,?,?,?)",
+                        (cid[name], case_of.get(cid[name]), kind, "waiting", dur, note))
 
 
 def parse_samples():

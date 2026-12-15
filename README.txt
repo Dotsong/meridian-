@@ -111,6 +111,43 @@ Importing from an email or message:
     sample intakes when you're done; they are tagged "Sample".
 
 ------------------------------------------------------------
+SCHEDULE
+------------------------------------------------------------
+Work -> Schedule. Four views: Calendar, Timeline, List and Summary.
+  - Calendar: Day, Week or Month. Today and the current time are marked.
+  - Patients panel (right): find a patient and DRAG them onto a time to
+    book them (initial consultation if they've never been booked, a
+    follow-up otherwise). Click a patient to see their upcoming visits,
+    book with a form, or open their record.
+  - Drag any appointment to another time or day to move it, or drag its
+    bottom edge to make it longer or shorter. "Undo" appears after every
+    change. In Month view, dropping on a day keeps the time (or suggests
+    the first free time for a new booking).
+  - Waiting list: drag an appointment onto it to unschedule it, drag a
+    patient onto it to add them, and drag it back onto the calendar when
+    you've found a time. Accepting a patient intake adds an initial
+    consultation to the waiting list automatically.
+  - On a touch screen, press and hold a patient or appointment for a
+    moment, then drag.
+  - Click an appointment to confirm, check in, mark completed, no-show
+    or cancel it, create an invoice for it, or open the case notes.
+    Click an empty slot to book that time.
+  - Timeline: each day as a row across the day's hours (1, 2 or 4
+    weeks); drag along a row to change the time, or to another row.
+  - List: filter by today / this week / next 30 days / past 30 days /
+    this month / everything / waiting list, by status or by name; change
+    status right in the list; export CSV.
+  - Summary: Day (agenda with phone, case, visit number, new patients,
+    balances due, and free times you can book), Month (busiest days
+    heat map) and 3 months (weekly bars and month-by-month table), each
+    with booked time, % of open hours booked, patients, new patients,
+    no-show rate, types, busiest days and times. Print from any summary.
+  - Schedule settings: opening hours, open days, slot size, rooms (only
+    same-room overlaps are flagged) and the usual length of each type.
+  - Today's appointments show on the Dashboard; each patient's record
+    shows their upcoming visits and a Book button.
+
+------------------------------------------------------------
 BILLING
 ------------------------------------------------------------
 Finance -> Billing. Every patient or client gets a billing account.

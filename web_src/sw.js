@@ -71,6 +71,9 @@ async function freshDb() {
     db.run("UPDATE tax_payments SET date=?, tax_year=?, period=? WHERE id=?", [paid, p[1], p[2], r.id]);
   });
   db.run("UPDATE tax_payments SET tax_year=CAST(strftime('%Y', date) AS INTEGER), period='Q' || ((CAST(strftime('%m', date) AS INTEGER) + 2) / 3) WHERE period='' OR period IS NULL");
+  // appointments move in whole weeks so Mondays stay Mondays
+  const weeks = Math.round(days / 7) * 7;
+  if (weeks) db.run(`UPDATE appointments SET start=strftime('%Y-%m-%dT%H:%M', start, ?), "end"=strftime('%Y-%m-%dT%H:%M', "end", ?) WHERE start IS NOT NULL AND start!=''`, [`${weeks > 0 ? "+" : ""}${weeks} days`, `${weeks > 0 ? "+" : ""}${weeks} days`]);
   db.run("DELETE FROM settings WHERE key='demo_base'");
   await persist(db);
   return db;
@@ -112,6 +115,7 @@ const WRITABLE = {
   payments: ["client_id", "payer", "invoice_id", "date", "amount_cents", "method", "reference", "notes"],
   expenses: ["date", "vendor", "category", "description", "amount_cents", "method", "deductible", "receipt", "notes"],
   tax_payments: ["date", "tax_year", "period", "agency", "kind", "amount_cents", "confirmation", "notes"],
+  appointments: ["client_id", "project_id", "title", "kind", "status", "start", "end", "duration", "room", "notes"],
 };
 const SEARCH_COLS = {
   clients: ["name", "email", "phone", "notes"], projects: ["title", "description", "goals", "owner"],
@@ -122,12 +126,15 @@ const SEARCH_COLS = {
   patterns: ["name", "organ", "signs", "principle", "points", "formulas", "notes"],
   invoices: ["number", "bill_to", "items", "notes"], payments: ["payer", "reference", "notes"],
   expenses: ["vendor", "category", "description", "notes"], tax_payments: ["agency", "period", "confirmation", "notes"],
+  appointments: ["title", "notes", "room"],
 };
 const ORDER = { clients: "name COLLATE NOCASE", projects: "updated_at DESC", tasks: "status='done', sort, id", entries: "date DESC, id DESC",
   intakes: "submitted_at DESC", points: "id", herbs: "category, pinyin", formulas: "category, pinyin", patterns: "organ, name",
-  billing_accounts: "id", invoices: "date DESC, id DESC", payments: "date DESC, id DESC", expenses: "date DESC, id DESC", tax_payments: "date DESC, id DESC" };
+  billing_accounts: "id", invoices: "date DESC, id DESC", payments: "date DESC, id DESC", expenses: "date DESC, id DESC", tax_payments: "date DESC, id DESC",
+  appointments: "start IS NULL, start, id" };
 const SETTING_KEYS = ["practice_name", "practitioner", "default_owner", "fetch_images", "billing_prices", "sales_tax_rate", "payment_terms", "invoice_prefix",
-  "practice_address", "practice_phone", "practice_email", "invoice_footer", "tax_profile", "tax_set_aside_pct"];
+  "practice_address", "practice_phone", "practice_email", "invoice_footer", "tax_profile", "tax_set_aside_pct",
+  "sched_hours", "sched_slot", "sched_days", "sched_rooms", "sched_durations"];
 
 function clean(table, body) {
   const out = {};
@@ -154,6 +161,10 @@ function listRows(db, table, q) {
   }
   for (const key of ["status", "kind", "meridian", "category", "organ", "project_id", "client_id", "invoice_id", "tax_year"])
     if (q[key] !== undefined && q[key] !== "" && WRITABLE[table].includes(key)) { where.push(`${key}=?`); args.push(q[key]); }
+  if (table === "appointments") {
+    if (q.from) { where.push("start >= ?"); args.push(q.from); }
+    if (q.to) { where.push("start < ?"); args.push(q.to); }
+  }
   let sql = `SELECT * FROM ${table}`, order = ORDER[table];
   if (table === "projects") {
     sql = "SELECT p.*, c.name AS client_name, (SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id) AS task_count, " +
@@ -201,6 +212,8 @@ function convertIntake(db, iid, body) {
   const starter = { patient_case: ["Review intake and health history", "Initial consultation & assessment", "Set treatment plan and frequency", "Re-assess after 4 sessions"],
     client_project: ["Review request", "Reply with scope / quote", "Kick-off", "Deliver"], practice: ["Define scope", "Plan first steps", "Review progress"] }[pkind];
   starter.forEach((t, i) => db.run("INSERT INTO tasks(project_id,title,sort) VALUES (?,?,?)", [pid, t, i]));
+  if (pkind === "patient_case")
+    db.run("INSERT INTO appointments(client_id,project_id,kind,status,duration,notes) VALUES (?,?,?,?,?,?)", [clientId || null, pid, "initial", "waiting", 90, `From intake #${iid}`]);
   db.run("UPDATE intakes SET status='accepted', client_id=?, project_id=? WHERE id=?", [clientId || null, pid, iid]);
   return { project_id: pid, client_id: clientId || null };
 }

@@ -156,6 +156,7 @@ async function route() {
       case "projects": parts[1] ? await projectDetail(+parts[1], parts[2] || "overview") : await projectsView(); break;
       case "clients": parts[1] ? await clientDetail(+parts[1]) : await clientsView(); break;
       case "library": await libraryView(parts[1] || "points", parts[2] ? +parts[2] : null); break;
+      case "schedule": await scheduleView(parts); break;
       case "billing":
         if (parts[1] === "account" && parts[2]) await billingAccountView(+parts[2]);
         else if (parts[1] === "invoice" && parts[2]) await invoiceView(+parts[2]);
@@ -210,6 +211,7 @@ async function dashboardView() {
     <a class="stat" href="#/library/points"><b data-count="${c.library}">${c.library}</b><span>Library entries</span></a>
   </div>
   <div class="viz-row">${organClockCard()}${weeklyCard(d.weekly)}${statusCard(d)}</div>
+  <div id="dash-today"></div>
   <div class="grid g2">
     <div class="card"><h3>New intakes <a class="small" href="#/intakes">Inbox →</a></h3>
       ${d.intakes.length ? `<ul class="list">${d.intakes.map((i) => `<li>${pill("kind", i.kind)}<a href="#/intakes/${i.id}">${h(i.name)}</a><span class="muted small grow">${h((i.summary || "").slice(0, 70))}</span><span class="muted small">${fmtDate(i.submitted_at)}</span></li>`).join("")}</ul>` : `<div class="empty">No new intakes. Share the intake form with patients and clients.</div>`}
@@ -225,6 +227,7 @@ async function dashboardView() {
     </div>
   </div>`;
   startDashboardMotion(view());
+  todayScheduleCard($("#dash-today")).catch((e) => console.error(e));
 }
 function greeting() { const hr = new Date().getHours(); return hr < 12 ? "morning" : hr < 18 ? "afternoon" : "evening"; }
 
@@ -569,7 +572,8 @@ async function clientDetail(id) {
   <div class="grid g2"><div class="card"><h3>Details</h3><dl class="kv">${CLIENT_FIELDS.filter((f) => f.k !== "name" && f.k !== "kind" && c[f.k]).map((f) => `<dt>${f.label}</dt><dd>${h(f.k === "dob" ? fmtDate(c[f.k]) : c[f.k])}</dd>`).join("") || "<dd class='muted'>No details.</dd>"}</dl></div>
   <div><div class="card"><h3>Projects</h3>${projects.length ? `<ul class="list">${projects.map((p) => `<li>${pill("kind", p.kind)}<a class="grow" href="#/projects/${p.id}">${h(p.title)}</a>${pill("status", p.status)}</li>`).join("")}</ul>` : `<div class="empty">None yet.</div>`}</div>
   <div class="card"><h3>Intake forms</h3>${intakes.length ? `<ul class="list">${intakes.map((i) => `<li><a href="#/intakes/${i.id}">${h(lab("kind", i.kind))} intake</a><span class="muted small">${fmtDate(i.submitted_at)}</span></li>`).join("")}</ul>` : `<div class="empty">None.</div>`}</div>
-  <div id="client-billing"></div></div></div>`;
+  <div id="client-sched"></div><div id="client-billing"></div></div></div>`;
+  clientScheduleCard(id, $("#client-sched")).catch((e) => console.error(e));
   clientBillingCard(id, $("#client-billing")).catch((e) => console.error(e));
   $("#ed").onclick = () => openModal({ title: "Edit record", fields: CLIENT_FIELDS, values: c, onSave: async (v) => { await api(`clients/${id}`, { method: "PUT", body: v }); route(); } });
   $("#dl").onclick = async () => { if (confirmBox("Delete this record? Projects stay but are unlinked. Invoices and payments are kept under the person's name.")) { await api(`clients/${id}`, { method: "DELETE" }); location.hash = "#/clients"; } };
