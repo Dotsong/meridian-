@@ -27,9 +27,11 @@ function downloadCsv(name, rows) {
 /* ---------------- settings ---------------- */
 function billingSettings(s) {
   const prices = String(s.billing_prices || "").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((r) => r[0])
-    .map(([desc, price, tx]) => ({ desc, price_cents: toCents(price), taxable: /^(y|yes|true|1|taxable)$/i.test(tx || "") }));
+    .map(([desc, price, tx, cpt]) => ({ desc, price_cents: toCents(price), taxable: /^(y|yes|true|1|taxable)$/i.test(tx || ""), cpt: (cpt || "").trim() }));
   return { prices, taxRate: parseFloat(s.sales_tax_rate) || 0, terms: parseInt(s.payment_terms, 10) || 0, prefix: (s.invoice_prefix || "INV").trim() || "INV",
-    practice: s.practice_name || "", address: s.practice_address || "", phone: s.practice_phone || "", email: s.practice_email || "", footer: s.invoice_footer || "" };
+    practice: s.practice_name || "", address: s.practice_address || "", phone: s.practice_phone || "", email: s.practice_email || "", footer: s.invoice_footer || "",
+    provider: { name: s.provider_name || s.practitioner || "", cred: s.provider_credentials || "", npi: s.provider_npi || "", groupNpi: s.practice_npi || "", license: s.provider_license || "",
+      taxId: s.provider_tax_id || safeJson(s.tax_profile, {}).ein || "", pos: s.place_of_service || "11" } };
 }
 
 /* ---------------- the ledger: who owes what ---------------- */
@@ -172,7 +174,7 @@ async function billingAccountView(cid) {
   view().innerHTML = `<div class="page-head"><div><a class="small no-print" href="#/billing/open">← Billing</a><h1>${h(c.name)}</h1>
       <div class="row">${a.status === "closed" ? `<span class="pill done">Account closed${acct?.closed_on ? " " + fmtDate(acct.closed_on) : ""}</span>` : `<span class="pill active">Account open</span>`}
       ${c.kind ? pill("kind", c.kind) : ""}<a class="small no-print" href="#/clients/${c.id}">Patient record →</a></div></div>
-    <div class="row"><button class="btn" id="a-edit">Account details</button><button class="btn" id="a-print">Print statement</button>
+    <div class="row"><button class="btn" id="a-edit">Account details</button><button class="btn" id="a-print">Print statement</button><button class="btn" id="a-sb">Superbill</button>
       ${a.status === "closed" ? `<button class="btn" id="a-reopen">Reopen account</button>` : `<button class="btn" id="a-close">Close account</button>`}
       <button class="btn" id="a-pay">Record payment</button><button class="btn primary" id="a-inv">New invoice</button></div></div>
   <div class="print-only stmt-head"><b>${h(B.settings.practice || "")}</b><div>${h(B.settings.address)}</div><div>${h([B.settings.phone, B.settings.email].filter(Boolean).join(" · "))}</div><h2>Statement of account · ${fmtDate(today())}</h2></div>
@@ -192,6 +194,10 @@ async function billingAccountView(cid) {
   $("#a-inv").onclick = () => invoiceEditor({ B, clientId: cid });
   $("#a-pay").onclick = () => paymentEditor({ B, clientId: cid });
   $("#a-print").onclick = () => window.print();
+  $("#a-sb").onclick = () => openModal({ title: "Superbill for a date range", saveLabel: "Create superbill",
+    values: { from: monthStartISO(today()), to: today() }, fields: [{ k: "from", label: "Visits from", type: "date" }, { k: "to", label: "to", type: "date" }],
+    extra: `<p class="full small muted">One superbill listing every visit in the range, for ${h(c.name)} to send to their insurer.</p>`,
+    onSave: (v) => { location.hash = `#/billing/superbill/account/${cid}/${v.from}/${v.to}`; } });
   $("#a-edit").onclick = () => accountEditor(cid, acct);
   const setStatus = async (status) => {
     const body = status === "closed" ? { status, closed_on: today() } : { status, closed_on: "" };
@@ -225,7 +231,7 @@ async function invoiceView(id) {
   const S = B.settings, c = B.clients.find((x) => x.id === i.client_id) || {};
   const applied = B.payments.filter((p) => p.invoice_id === id);
   view().innerHTML = `<div class="page-head no-print"><div><a class="small" href="${i.client_id ? `#/billing/account/${i.client_id}` : "#/billing/invoices"}">← ${h(i.clientName)}</a><h1>Invoice ${h(i.number || "#" + i.id)}</h1><div class="row">${billPill(i.state)}${i.state === "overdue" ? `<span class="small warn">${i.daysLate} days late</span>` : ""}</div></div>
-    <div class="row">${i.status !== "void" ? `<button class="btn" id="i-edit">Edit</button>` : ""}<button class="btn" id="i-print">Print / save PDF</button>
+    <div class="row">${i.status !== "void" ? `<button class="btn" id="i-edit">Edit</button>` : ""}<button class="btn" id="i-print">Print / save PDF</button>${i.client_id ? `<a class="btn" href="#/billing/superbill/${i.id}">Superbill</a>` : ""}
       ${i.status === "draft" ? `<button class="btn" id="i-issue">Issue invoice</button>` : ""}${i.status !== "void" && !i.paid ? `<button class="btn" id="i-void">Void</button>` : ""}
       ${!applied.length ? `<button class="btn danger" id="i-del">Delete</button>` : ""}${i.balance > 0 ? `<button class="btn primary" id="i-pay">Record payment</button>` : ""}</div></div>
   <div class="card invoice-doc">
@@ -236,6 +242,7 @@ async function invoiceView(id) {
       ${i.items.map((x) => `<tr><td>${h(x.desc)}${x.taxable ? ' <span class="small muted">(taxable)</span>' : ""}</td><td class="num">${h(String(x.qty ?? 1))}</td><td class="num">${money(x.price_cents)}</td><td class="num">${money(Math.round((x.qty ?? 1) * x.price_cents))}</td></tr>`).join("")}</tbody></table>
     <div class="inv-totals"><dl><dt>Subtotal</dt><dd>${money(i.subtotal_cents)}</dd>${i.tax_cents ? `<dt>Sales tax</dt><dd>${money(i.tax_cents)}</dd>` : ""}<dt><b>Total</b></dt><dd><b>${money(i.total_cents)}</b></dd>
       ${i.paid ? `<dt>Paid</dt><dd>-${money(i.paid)}</dd>` : ""}<dt class="inv-due"><b>Balance due</b></dt><dd class="inv-due"><b>${money(Math.max(0, i.balance))}</b></dd></dl></div>
+    ${i.dx ? `<p class="small"><b>Diagnosis:</b> ${parseCodes(i.dx).map((c) => `${h(c.code)}${c.desc ? ` ${h(c.desc)}` : ""}`).join("; ")}</p>` : ""}
     ${i.notes ? `<p class="small">${h(i.notes)}</p>` : ""}${S.footer ? `<p class="small muted">${h(S.footer)}</p>` : ""}
   </div>
   ${applied.length ? `<div class="card no-print"><h3>Payments applied to this invoice</h3><ul class="list">${applied.map((p) => `<li><span>${fmtDate(p.date)}</span><span class="grow">${h(payMethod(p.method))}${p.reference ? ` · ${h(p.reference)}` : ""}</span><b>${money(p.amount_cents)}</b></li>`).join("")}</ul>
@@ -246,6 +253,56 @@ async function invoiceView(id) {
   if ($("#i-issue")) $("#i-issue").onclick = async () => { await api(`invoices/${id}`, { method: "PUT", body: { status: "issued" } }); toast("Invoice issued"); route(); };
   if ($("#i-void")) $("#i-void").onclick = async () => { if (confirmBox("Void this invoice? It stays on record but no longer counts toward the balance.")) { await api(`invoices/${id}`, { method: "PUT", body: { status: "void" } }); route(); } };
   if ($("#i-del")) $("#i-del").onclick = async () => { if (confirmBox("Delete this invoice permanently? Voiding keeps a record; deleting doesn't.")) { await api(`invoices/${id}`, { method: "DELETE" }); location.hash = i.client_id ? `#/billing/account/${i.client_id}` : "#/billing"; } };
+}
+
+/* ---------------- superbill ---------------- */
+const monthStartISO = (iso) => iso.slice(0, 8) + "01";
+async function superbillView(parts) {
+  const S = billingSettings(await api("settings"));
+  let invs, cid, from = null, to = null;
+  if (parts[2] === "account") {
+    cid = +parts[3]; from = parts[4]; to = parts[5];
+    invs = (await api(`invoices?client_id=${cid}&limit=5000`)).filter((i) => i.status !== "void" && i.status !== "draft" && (!from || i.date >= from) && (!to || i.date <= to));
+  } else {
+    const one = await api(`invoices/${+parts[2]}`); invs = [one]; cid = one.client_id;
+  }
+  const B = await loadBilling(cid);
+  const c = B.clients.find((x) => x.id === cid) || {}, acct = B.accountBy[cid]?.account;
+  const ids = new Set(invs.map((i) => i.id));
+  const rowsI = B.invoices.filter((i) => ids.has(i.id)).sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  // diagnoses: invoice codes, else the case's codes
+  const projects = await api(`projects?client_id=${cid}`).catch(() => []);
+  const caseDx = Object.fromEntries(projects.map((p) => [p.id, p.icd10 || ""]));
+  const dxAll = []; const add = (list) => list.forEach((d) => { if (!dxAll.some((x) => x.code === d.code)) dxAll.push(d); });
+  rowsI.forEach((i) => add(parseCodes(i.dx || caseDx[i.project_id] || "")));
+  const letter = (k) => "ABCDEFGHIJKL"[k] || "";
+  const ptr = (i) => parseCodes(i.dx || caseDx[i.project_id] || "").map((d) => letter(dxAll.findIndex((x) => x.code === d.code))).filter(Boolean).join("") || (dxAll.length ? "A" : "");
+  const lines = rowsI.flatMap((i) => i.items.map((x) => ({ date: i.date, cpt: x.cpt || "", desc: x.desc, units: x.qty ?? 1, fee: Math.round((x.qty ?? 1) * x.price_cents), ptr: ptr(i), inv: i.number })));
+  const total = rowsI.reduce((s, i) => s + i.total_cents, 0), paid = rowsI.reduce((s, i) => s + i.paid, 0), tax = rowsI.reduce((s, i) => s + i.tax_cents, 0);
+  const P = S.provider;
+  const missing = [!P.npi && "provider NPI", !P.license && "license number", !P.taxId && "tax ID (EIN)", !P.name && "provider name", !dxAll.length && "diagnosis codes", lines.some((l) => !l.cpt) && "CPT codes on some lines"].filter(Boolean);
+  view().innerHTML = `<div class="page-head no-print"><div><a class="small" href="#/billing/account/${cid}">← ${h(c.name || "Account")}</a><h1>Superbill</h1><p>${rowsI.length} visit${rowsI.length === 1 ? "" : "s"}${from ? ` · ${fmtDate(from)} – ${fmtDate(to)}` : ""}</p></div>
+    <div class="row"><button class="btn" id="sb-set">Provider details</button><button class="btn primary" onclick="print()">Print / save PDF</button></div></div>
+  ${missing.length ? `<div class="caution no-print"><b>Missing:</b> ${missing.join(", ")}. Insurers usually need these. Add provider details in Billing settings, diagnosis codes on the case or invoice, and CPT codes on the invoice lines.</div>` : ""}
+  <div class="card superbill">
+    <div class="sb-top"><div><div class="inv-practice">${h(S.practice || "Your practice")}</div>
+      <div class="small">${h(P.name)}${P.cred ? `, ${h(P.cred)}` : ""}</div><div class="small muted">${h(S.address).replace(/\n/g, "<br>")}${S.phone || S.email ? `<br>${h([S.phone, S.email].filter(Boolean).join(" · "))}` : ""}</div></div>
+      <div class="sb-title"><div class="inv-word">Superbill</div><div class="small muted">Statement for insurance reimbursement</div><div class="small">Prepared ${fmtDate(today())}</div></div></div>
+    <div class="sb-grid">
+      <div><h4>Provider</h4><dl class="kv tight"><dt>NPI</dt><dd>${h(P.npi || "—")}</dd>${P.groupNpi ? `<dt>Group NPI</dt><dd>${h(P.groupNpi)}</dd>` : ""}<dt>License</dt><dd>${h(P.license || "—")}</dd><dt>Tax ID</dt><dd>${h(P.taxId || "—")}</dd><dt>Place of service</dt><dd>${h(P.pos)}${P.pos === "11" ? " (office)" : ""}</dd></dl></div>
+      <div><h4>Patient</h4><dl class="kv tight"><dt>Name</dt><dd>${h(c.name || "")}</dd><dt>Date of birth</dt><dd>${c.dob ? fmtDate(c.dob) : "—"}</dd><dt>Address</dt><dd>${h(c.address || "—")}</dd><dt>Phone</dt><dd>${h(c.phone || "—")}</dd>${acct?.insurance ? `<dt>Insurance</dt><dd>${h(acct.insurance)}</dd>` : ""}</dl></div>
+    </div>
+    <h4>Diagnoses (ICD-10-CM)</h4>
+    ${dxAll.length ? `<table class="tbl sb-dx"><tbody>${dxAll.map((d, k) => `<tr><td style="width:34px"><b>${letter(k)}</b></td><td style="width:110px"><b>${h(d.code)}</b></td><td>${h(d.desc || "")}</td></tr>`).join("")}</tbody></table>` : `<p class="small muted">No diagnosis codes.</p>`}
+    <h4>Services</h4>
+    <table class="tbl sb-svc"><thead><tr><th>Date of service</th><th>CPT</th><th>Description</th><th>Dx</th><th class="num">Units</th><th class="num">Fee</th></tr></thead><tbody>
+      ${lines.map((l) => `<tr><td>${fmtDate(l.date)}</td><td><b>${h(l.cpt || "—")}</b></td><td>${h(l.desc)}</td><td>${h(l.ptr)}</td><td class="num">${h(String(l.units))}</td><td class="num">${money(l.fee)}</td></tr>`).join("")}</tbody></table>
+    <div class="inv-totals"><dl><dt>Total charges</dt><dd>${money(total - tax)}</dd>${tax ? `<dt>Sales tax (not reimbursable)</dt><dd>${money(tax)}</dd>` : ""}<dt>Amount paid by patient</dt><dd>${money(paid)}</dd><dt class="inv-due"><b>Balance due</b></dt><dd class="inv-due"><b>${money(Math.max(0, total - paid))}</b></dd></dl></div>
+    ${total - paid <= 0 ? `<p class="sb-paid"><b>Paid in full by the patient.</b> Please send any reimbursement directly to the patient.</p>` : ""}
+    <div class="sb-sign"><div><span></span>Provider signature</div><div><span></span>Date</div></div>
+    <p class="small muted">I certify that the services listed were medically indicated and provided by me. Patient: attach this form to your insurer's claim form.</p>
+  </div>`;
+  $("#sb-set").onclick = async () => billingSettingsModal(await api("settings"));
 }
 
 /* ---------------- invoice editor ---------------- */
@@ -275,8 +332,10 @@ async function invoiceEditor({ B, clientId, invoice, projectId, prefillItems }) 
       <label class="due-custom" hidden>Due date<input type="date" name="due_date" value="${h(inv?.due_date || "")}"></label>
     </div>
     <h3 style="margin:16px 0 6px">Items</h3>
+    <div class="ie-dx"><span class="small"><b>Diagnosis codes</b> (ICD-10, for superbills)</span><span id="ie-dx-chips" class="code-row"></span><button type="button" class="btn sm" id="ie-dx">Edit codes</button></div>
+    <datalist id="cpt-list">${CPT_CODES.map(([c, d]) => `<option value="${c}">${h(d)}</option>`).join("")}</datalist>
     <datalist id="price-list">${S.prices.map((p) => `<option value="${h(p.desc)}">${money(p.price_cents)}</option>`).join("")}</datalist>
-    <table class="tbl line-items"><thead><tr><th>Service or product</th><th class="num" style="width:70px">Qty</th><th class="num" style="width:120px">Price</th><th style="width:70px" title="Charge sales tax on this line">Tax</th><th class="num" style="width:110px">Amount</th><th style="width:40px"></th></tr></thead><tbody id="ie-lines"></tbody></table>
+    <table class="tbl line-items"><thead><tr><th>Service or product</th><th style="width:96px" title="Procedure code for superbills (optional)">CPT</th><th class="num" style="width:70px">Qty</th><th class="num" style="width:120px">Price</th><th style="width:70px" title="Charge sales tax on this line">Tax</th><th class="num" style="width:110px">Amount</th><th style="width:40px"></th></tr></thead><tbody id="ie-lines"></tbody></table>
     <div class="row" style="margin-top:6px"><button type="button" class="btn sm" id="ie-add">+ Add line</button>${S.prices.length ? `<span class="small muted">Quick add:</span>${S.prices.slice(0, 6).map((p, k) => `<button type="button" class="btn sm ghost" data-quick="${k}">${h(p.desc)}</button>`).join("")}` : `<span class="small muted">Tip: add your price list in Billing settings for one-click lines.</span>`}</div>
     <div class="ie-bottom"><div class="form" style="flex:1">
         <label class="full">Notes on the invoice<textarea name="notes" rows="2">${h(inv?.notes || "")}</textarea></label>
@@ -306,7 +365,14 @@ async function invoiceEditor({ B, clientId, invoice, projectId, prefillItems }) 
     const ps = await api(`projects?client_id=${cid}`);
     sel.innerHTML += ps.map((p) => `<option value="${p.id}" ${(inv?.project_id || projectId) === p.id ? "selected" : ""}>${h(p.title)}</option>`).join("");
     if (!editing && !projectId && ps.length === 1) sel.value = ps[0].id;
+    caseCodes = Object.fromEntries(ps.map((p) => [p.id, p.icd10 || ""]));
+    if (!dxTouched && !editing) { dx = caseCodes[sel.value] || ""; paintDx(); }
   };
+  let dx = inv?.dx || "", dxTouched = !!inv?.dx, caseCodes = {};
+  const paintDx = () => { $("#ie-dx-chips", bg).innerHTML = codeChips(dx) || `<span class="small muted">none</span>`; };
+  $("#ie-dx", bg).onclick = () => icdPicker({ value: dx, onSave: (v) => { dx = v; dxTouched = true; paintDx(); } });
+  f.project_id.addEventListener("change", () => { if (!dxTouched) { dx = caseCodes[f.project_id.value] || ""; paintDx(); } });
+  paintDx();
   f.client_id.onchange = () => { loadCases(); if (!editing) setTerms(); };
   const totals = () => {
     const sub = items.reduce((s, x) => s + Math.round((+x.qty || 0) * x.price_cents), 0);
@@ -316,6 +382,7 @@ async function invoiceEditor({ B, clientId, invoice, projectId, prefillItems }) 
   };
   const paint = () => {
     $("#ie-lines", bg).innerHTML = items.map((x, k) => `<tr data-k="${k}"><td><input list="price-list" data-f="desc" value="${h(x.desc)}" placeholder="e.g. Follow-up acupuncture"></td>
+      <td><input list="cpt-list" data-f="cpt" value="${h(x.cpt || "")}" placeholder="—" maxlength="12"></td>
       <td><input data-f="qty" type="number" min="0" step="0.5" value="${h(String(x.qty ?? 1))}" class="num"></td><td><input data-f="price" inputmode="decimal" value="${centsInput(x.price_cents)}" class="num" placeholder="0.00"></td>
       <td style="text-align:center"><input type="checkbox" data-f="taxable" ${x.taxable ? "checked" : ""}></td><td class="num" data-amt>${money(Math.round((+x.qty || 0) * x.price_cents))}</td>
       <td><button type="button" class="btn sm ghost" data-rm title="Remove line">✕</button></td></tr>`).join("");
@@ -334,7 +401,9 @@ async function invoiceEditor({ B, clientId, invoice, projectId, prefillItems }) 
       x.desc = e.target.value;
       const p = S.prices.find((p) => p.desc.toLowerCase() === x.desc.toLowerCase());
       if (p && !x.price_cents) { x.price_cents = p.price_cents; x.taxable = p.taxable; $("[data-f=price]", tr).value = centsInput(p.price_cents); $("[data-f=taxable]", tr).checked = p.taxable; }
-    } else if (fld === "qty") x.qty = parseFloat(e.target.value) || 0;
+      if (p && p.cpt && !x.cpt) { x.cpt = p.cpt; $("[data-f=cpt]", tr).value = p.cpt; }
+    } else if (fld === "cpt") x.cpt = e.target.value.trim().toUpperCase();
+    else if (fld === "qty") x.qty = parseFloat(e.target.value) || 0;
     else if (fld === "price") x.price_cents = toCents(e.target.value);
     else if (fld === "taxable") x.taxable = e.target.checked;
     refresh();
@@ -345,7 +414,7 @@ async function invoiceEditor({ B, clientId, invoice, projectId, prefillItems }) 
   $$("[data-quick]", bg).forEach((b) => b.onclick = () => {
     const p = S.prices[+b.dataset.quick];
     const blank = items.findIndex((x) => !x.desc && !x.price_cents);
-    const line = { desc: p.desc, qty: 1, price_cents: p.price_cents, taxable: p.taxable };
+    const line = { desc: p.desc, qty: 1, price_cents: p.price_cents, taxable: p.taxable, cpt: p.cpt || "" };
     if (blank >= 0) items[blank] = line; else items.push(line);
     paint();
   });
@@ -355,12 +424,12 @@ async function invoiceEditor({ B, clientId, invoice, projectId, prefillItems }) 
   $("#ie-save", bg).onclick = async () => {
     const cid = +f.client_id.value;
     if (!cid) return toast("Choose who this invoice is for");
-    const lines = items.filter((x) => x.desc.trim() || x.price_cents).map((x) => ({ desc: x.desc.trim() || "Item", qty: +x.qty || 0, price_cents: x.price_cents, taxable: !!x.taxable }));
+    const lines = items.filter((x) => x.desc.trim() || x.price_cents).map((x) => ({ desc: x.desc.trim() || "Item", qty: +x.qty || 0, price_cents: x.price_cents, taxable: !!x.taxable, ...(x.cpt ? { cpt: x.cpt } : {}) }));
     if (!lines.length) return toast("Add at least one item");
     const t = totals(), date = f.date.value || today();
     const due = f.terms.value === "custom" ? (f.due_date.value || date) : isoAdd(date, +f.terms.value);
     const client = clients.find((c) => c.id === cid);
-    const base = { client_id: cid, bill_to: client?.name || "", project_id: f.project_id.value || "", notes: f.notes.value.trim() };
+    const base = { client_id: cid, bill_to: client?.name || "", project_id: f.project_id.value || "", notes: f.notes.value.trim(), dx };
     if (editing) {
       await api(`invoices/${inv.id}`, { method: "PUT", body: { ...base, date, due_date: due, items: lines, subtotal_cents: t.sub, tax_cents: t.tax, total_cents: t.tot } });
       close(); toast("Invoice saved"); route(); return;
@@ -440,7 +509,11 @@ function billingSettingsModal(s) {
     { k: "payment_terms", label: "Default payment terms", type: "select", opts: [["0", "Due on receipt"], ["7", "Due in 7 days"], ["15", "Due in 15 days"], ["30", "Due in 30 days"]] },
     { k: "sales_tax_rate", label: "Sales tax rate (%)", hint: "Only for lines you mark taxable, e.g. herbs or retail products. Leave 0 if you don't collect sales tax." },
     { k: "billing_prices", label: "Price list", type: "textarea", rows: 7, full: true, hint: "One per line: Service | price | taxable (y/n). Example: Follow-up acupuncture | 85 | n" },
-    { k: "invoice_footer", label: "Invoice footer", full: true, hint: "e.g. payment instructions or a thank-you note" }],
+    { k: "invoice_footer", label: "Invoice footer", full: true, hint: "e.g. payment instructions or a thank-you note" },
+    { k: "provider_name", label: "Provider name (superbills)", hint: "As licensed, e.g. Lin Avery" }, { k: "provider_credentials", label: "Credentials", hint: "e.g. L.Ac., Dipl. OM (NCCAOM)" },
+    { k: "provider_npi", label: "Provider NPI", hint: "10-digit individual NPI" }, { k: "practice_npi", label: "Practice (group) NPI", hint: "Optional" },
+    { k: "provider_license", label: "License number and state", hint: "e.g. NY Acupuncturist #012345" }, { k: "provider_tax_id", label: "Tax ID (EIN)", hint: "Uses the EIN from Practice taxes if left blank" },
+    { k: "place_of_service", label: "Place of service code", hint: "11 = office" }],
   onSave: async (v) => { await api("settings", { method: "PUT", body: v }); toast("Billing settings saved"); route(); } });
 }
 

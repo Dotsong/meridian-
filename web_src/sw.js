@@ -102,16 +102,16 @@ class ApiError extends Error { constructor(code, msg) { super(msg); this.code = 
 /* ---------------- same rules as server.py ---------------- */
 const WRITABLE = {
   clients: ["name", "kind", "email", "phone", "dob", "address", "emergency_contact", "notes"],
-  projects: ["title", "kind", "status", "priority", "client_id", "owner", "start_date", "due_date", "budget", "description", "goals", "pattern_ids"],
+  projects: ["title", "kind", "status", "priority", "client_id", "owner", "start_date", "due_date", "budget", "description", "goals", "pattern_ids", "icd10"],
   tasks: ["project_id", "title", "status", "assignee", "due_date", "sort"],
-  entries: ["project_id", "kind", "date", "summary", "chief_complaint", "tongue", "pulse", "diagnosis", "points", "herbs", "techniques", "response", "next_steps"],
+  entries: ["project_id", "kind", "date", "summary", "chief_complaint", "tongue", "pulse", "diagnosis", "points", "herbs", "techniques", "response", "next_steps", "measures"],
   intakes: ["kind", "status", "name", "email", "phone", "summary", "data", "client_id", "project_id"],
   points: ["code", "pinyin", "hanzi", "english", "meridian", "location", "actions", "indications", "needling", "cautions", "tags", "notes"],
   herbs: ["pinyin", "hanzi", "common", "pharmaceutical", "category", "nature", "flavor", "channels", "actions", "indications", "dosage", "cautions", "notes"],
   formulas: ["pinyin", "hanzi", "english", "category", "source_text", "ingredients", "actions", "indications", "tongue", "pulse", "cautions", "notes"],
   patterns: ["name", "organ", "category", "signs", "tongue", "pulse", "principle", "points", "formulas", "notes"],
   billing_accounts: ["client_id", "status", "opened_on", "closed_on", "payment_terms", "insurance", "notes"],
-  invoices: ["number", "client_id", "bill_to", "project_id", "date", "due_date", "status", "items", "subtotal_cents", "tax_cents", "total_cents", "notes"],
+  invoices: ["number", "client_id", "bill_to", "project_id", "date", "due_date", "status", "items", "subtotal_cents", "tax_cents", "total_cents", "notes", "dx"],
   payments: ["client_id", "payer", "invoice_id", "date", "amount_cents", "method", "reference", "notes"],
   expenses: ["date", "vendor", "category", "description", "amount_cents", "method", "deductible", "receipt", "notes"],
   tax_payments: ["date", "tax_year", "period", "agency", "kind", "amount_cents", "confirmation", "notes"],
@@ -134,7 +134,8 @@ const ORDER = { clients: "name COLLATE NOCASE", projects: "updated_at DESC", tas
   appointments: "start IS NULL, start, id" };
 const SETTING_KEYS = ["practice_name", "practitioner", "default_owner", "fetch_images", "billing_prices", "sales_tax_rate", "payment_terms", "invoice_prefix",
   "practice_address", "practice_phone", "practice_email", "invoice_footer", "tax_profile", "tax_set_aside_pct",
-  "sched_hours", "sched_slot", "sched_days", "sched_rooms", "sched_durations"];
+  "sched_hours", "sched_slot", "sched_days", "sched_rooms", "sched_durations",
+  "provider_name", "provider_credentials", "provider_npi", "practice_npi", "provider_license", "provider_tax_id", "place_of_service", "lock_minutes"];
 
 function clean(table, body) {
   const out = {};
@@ -291,6 +292,14 @@ function api(db, method, parts, q, body) {
       return { ok: true };
     }
   }
+  // the online demo has no accounts and keeps no activity log
+  if (head === "users") { if (method === "GET") return []; throw new ApiError(403, "Logins aren't available in the online demo"); }
+  if (head === "audit" && method === "GET") return [];
+  if (head === "restore" && method === "POST") {
+    const bin = atob(body.data || ""), bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if (new TextDecoder().decode(bytes.slice(0, 15)) !== "SQLite format 3") throw new ApiError(400, "That isn't a MeridianDesk database");
+    return { ok: true, _replace: bytes };
+  }
   if (head === "backup") {
     if (method === "POST") return { file: "Not needed in the demo: everything is saved in this browser automatically" };
     return { folder: "Online demo: data is saved in this browser only. Use Export to download it.", files: [] };
@@ -409,6 +418,15 @@ async function handle(request) {
   const q = Object.fromEntries(url.searchParams);
   let body = {};
   if (method !== "GET" && method !== "HEAD") { try { body = JSON.parse((await request.text()) || "{}"); } catch (e) { return jsonResp({ error: "Invalid JSON" }, 400); } }
+  if (parts[0] === "auth") {
+    if (parts[1] === "status") return jsonResp({ enabled: false, user: null, lock_minutes: 0, users: [], demo: true });
+    if (parts[1] === "logout") return jsonResp({ ok: true });
+    return jsonResp({ error: "Logins aren't available in the online demo" }, 403);
+  }
+  if (parts[0] === "backup" && parts[1] === "raw" && method === "GET") {
+    const db = await getDb();
+    return new Response(db.export(), { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } });
+  }
   if (parts[0] === "demo" && parts[1] === "reset" && method === "POST") {
     DB = null; await kv("del", "db"); await getDb(); return jsonResp({ ok: true });
   }
@@ -420,6 +438,9 @@ async function handle(request) {
       db.run("BEGIN");
       let res = api(db, method, parts, q, body), code = method === "POST" ? 201 : 200;
       if (res instanceof Created) { res = res.body; code = 201; }
+      if (res && res._replace) {           // restore: swap in the uploaded database
+        db.run("COMMIT"); DB = new SQL.Database(res._replace); await persist(); return jsonResp({ ok: true });
+      }
       db.run("COMMIT");
       if (method !== "GET") schedulePersist();
       return jsonResp(res, code);

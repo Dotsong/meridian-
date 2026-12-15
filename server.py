@@ -20,7 +20,11 @@ import threading
 import urllib.request
 import webbrowser
 import base64
+import hashlib
+import hmac
 import re
+import secrets
+import time
 from urllib.parse import urlencode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -86,6 +90,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE TABLE IF NOT EXISTS entries (
   id INTEGER PRIMARY KEY,
+  measures TEXT,                        -- JSON {"Pain (0-10)": 6, ...} for progress tracking
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   kind TEXT DEFAULT 'treatment',        -- treatment | meeting | note | milestone
   date TEXT,
@@ -215,6 +220,29 @@ CREATE TABLE IF NOT EXISTS appointments (
   created_at TEXT DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS ix_appt_start ON appointments(start);
+
+-- ---------- sign-in and activity log ----------
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  role TEXT NOT NULL DEFAULT 'practitioner',   -- owner | practitioner | front_desk
+  pin_hash TEXT NOT NULL,                     -- pbkdf2-sha256, never the PIN itself
+  active INTEGER DEFAULT 1,
+  last_login TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY,
+  at TEXT DEFAULT (datetime('now','localtime')),
+  user_id INTEGER, user_name TEXT,
+  action TEXT,                                -- view | create | update | delete | login | login_failed | logout | export | backup | restore | ...
+  tbl TEXT, record_id INTEGER,
+  client_id INTEGER, client_name TEXT,        -- the patient the record belongs to, when there is one
+  detail TEXT, ip TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_audit_at ON audit_log(at);
+CREATE INDEX IF NOT EXISTS ix_audit_client ON audit_log(client_id);
 CREATE INDEX IF NOT EXISTS ix_appt_client ON appointments(client_id);
 CREATE INDEX IF NOT EXISTS ix_payments_client ON payments(client_id);
 """
@@ -223,10 +251,10 @@ CREATE INDEX IF NOT EXISTS ix_payments_client ON payments(client_id);
 WRITABLE = {
     "clients": ["name", "kind", "email", "phone", "dob", "address", "emergency_contact", "notes"],
     "projects": ["title", "kind", "status", "priority", "client_id", "owner", "start_date",
-                 "due_date", "budget", "description", "goals", "pattern_ids"],
+                 "due_date", "budget", "description", "goals", "pattern_ids", "icd10"],
     "tasks": ["project_id", "title", "status", "assignee", "due_date", "sort"],
     "entries": ["project_id", "kind", "date", "summary", "chief_complaint", "tongue", "pulse",
-                "diagnosis", "points", "herbs", "techniques", "response", "next_steps"],
+                "diagnosis", "points", "herbs", "techniques", "response", "next_steps", "measures"],
     "intakes": ["kind", "status", "name", "email", "phone", "summary", "data", "client_id", "project_id"],
     "points": ["code", "pinyin", "hanzi", "english", "meridian", "location", "actions", "indications",
                "needling", "cautions", "tags", "notes"],
@@ -238,7 +266,7 @@ WRITABLE = {
                  "formulas", "notes"],
     "billing_accounts": ["client_id", "status", "opened_on", "closed_on", "payment_terms", "insurance", "notes"],
     "invoices": ["number", "client_id", "bill_to", "project_id", "date", "due_date", "status", "items",
-                 "subtotal_cents", "tax_cents", "total_cents", "notes"],
+                 "subtotal_cents", "tax_cents", "total_cents", "notes", "dx"],
     "payments": ["client_id", "payer", "invoice_id", "date", "amount_cents", "method", "reference", "notes"],
     "expenses": ["date", "vendor", "category", "description", "amount_cents", "method", "deductible",
                  "receipt", "notes"],
@@ -285,7 +313,13 @@ SETTING_KEYS = ("practice_name", "practitioner", "default_owner", "fetch_images"
                 # practice taxes
                 "tax_profile", "tax_set_aside_pct",
                 # scheduling
-                "sched_hours", "sched_slot", "sched_days", "sched_rooms", "sched_durations")
+                "sched_hours", "sched_slot", "sched_days", "sched_rooms", "sched_durations",
+                # superbills
+                "provider_name", "provider_credentials", "provider_npi", "practice_npi", "provider_license",
+                "provider_tax_id", "place_of_service",
+                # security
+                "lock_minutes")
+OWNER_SETTING_KEYS = ("tax_profile", "tax_set_aside_pct", "lock_minutes")
 
 
 def connect():
@@ -304,6 +338,9 @@ def init_db():
     cols = {r["name"] for r in con.execute("PRAGMA table_info(points)")}
     if "hanzi" not in cols:
         con.execute("ALTER TABLE points ADD COLUMN hanzi TEXT")
+    for table, col in (("invoices", "dx"), ("projects", "icd10"), ("entries", "measures")):
+        if col not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     os.makedirs(IMAGE_DIR, exist_ok=True)
     seed(con)
     con.commit()
@@ -430,6 +467,89 @@ def rows(cur):
     return [dict(r) for r in cur.fetchall()]
 
 
+# ---------------------------------------------------------------------------
+# Sign-in, roles and the activity log
+# ---------------------------------------------------------------------------
+# Logins are off until the owner creates the first account (Settings -> Logins & security).
+# PINs/passwords are stored only as salted PBKDF2-SHA256 hashes. Sessions live in memory,
+# travel in an HttpOnly SameSite=Strict cookie and end after the idle "lock" time.
+PBKDF2_ROUNDS = 240_000
+SESSIONS = {}            # token -> {"uid", "name", "role", "seen"}
+FAILED = {}              # username -> [count, locked_until]
+_auth_lock = threading.Lock()
+ROLES = ("owner", "practitioner", "front_desk")
+ROLE_LABEL = {"owner": "Owner", "practitioner": "Practitioner", "front_desk": "Front desk"}
+# what each role may NOT do (everything else is allowed)
+OWNER_ONLY = {"users", "audit", "backup", "export", "restore", "expenses", "tax_payments"}
+FRONT_DESK_BLOCKED = {"entries", "diagnose"}   # treatment notes stay with practitioners
+
+
+def hash_pin(pin):
+    salt = os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt, PBKDF2_ROUNDS)
+    return f"pbkdf2_sha256${PBKDF2_ROUNDS}${salt.hex()}${dk.hex()}"
+
+
+def check_pin(pin, stored):
+    try:
+        _algo, rounds, salt, want = stored.split("$")
+        dk = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), bytes.fromhex(salt), int(rounds))
+        return hmac.compare_digest(dk.hex(), want)
+    except (ValueError, AttributeError):
+        return False
+
+
+def valid_pin(pin):
+    pin = str(pin or "")
+    if pin.isdigit():
+        return 4 <= len(pin) <= 12
+    return 6 <= len(pin) <= 128
+
+
+def lock_seconds(con):
+    row = con.execute("SELECT value FROM settings WHERE key='lock_minutes'").fetchone()
+    try:
+        m = int(row["value"]) if row else 10
+    except ValueError:
+        m = 10
+    return None if m <= 0 else m * 60
+
+
+def auth_enabled(con):
+    return con.execute("SELECT 1 FROM users WHERE active=1 LIMIT 1").fetchone() is not None
+
+
+def audit(con, user, action, tbl=None, record_id=None, client_id=None, client_name=None, detail=None, ip=None):
+    con.execute("INSERT INTO audit_log(user_id,user_name,action,tbl,record_id,client_id,client_name,detail,ip) VALUES (?,?,?,?,?,?,?,?,?)",
+                ((user or {}).get("uid"), (user or {}).get("name") or "(no login)", action, tbl, record_id, client_id, client_name,
+                 (detail or "")[:500] or None, ip))
+
+
+PATIENT_TABLES = {"clients", "projects", "entries", "intakes", "invoices", "payments", "appointments", "billing_accounts"}
+
+
+def record_owner(con, table, rid, row=None):
+    """(client_id, client_name) for a record, so the log can answer 'who looked at this patient?'"""
+    try:
+        if row is None:
+            r = con.execute(f"SELECT * FROM {table} WHERE id=?", (rid,)).fetchone()
+            row = dict(r) if r else {}
+        if table == "clients":
+            return rid, row.get("name")
+        cid = row.get("client_id")
+        if table == "entries" and row.get("project_id"):
+            r = con.execute("SELECT client_id FROM projects WHERE id=?", (row["project_id"],)).fetchone()
+            cid = r["client_id"] if r else None
+        if table == "intakes" and not cid:
+            return None, row.get("name")
+        if cid:
+            r = con.execute("SELECT name FROM clients WHERE id=?", (cid,)).fetchone()
+            return cid, (r["name"] if r else None)
+    except sqlite3.Error:
+        pass
+    return None, None
+
+
 class ApiError(Exception):
     def __init__(self, code, msg):
         super().__init__(msg)
@@ -445,20 +565,15 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("%s %s\n" % (self.command, self.path))
 
     # ---------- helpers ----------
-    def send_json(self, obj, code=200):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def read_json(self):
+    def read_json(self, limit=15_000_000):
         n = int(self.headers.get("Content-Length") or 0)
-        if n > 15_000_000:
+        if n > limit:
             raise ApiError(413, "Request too large")
-        raw = self.rfile.read(n) if n else b"{}"
+        if hasattr(self, "_body"):
+            raw = self._body or b"{}"
+        else:
+            raw = self.rfile.read(n) if n else b"{}"
+            self._body = raw
         try:
             return json.loads(raw.decode("utf-8") or "{}")
         except json.JSONDecodeError:
@@ -498,6 +613,8 @@ class Handler(BaseHTTPRequestHandler):
         self.dispatch("DELETE")
 
     def dispatch(self, method):
+        for attr in ("_body", "_deleted_row", "_cookie"):
+            self.__dict__.pop(attr, None)
         url = urlparse(self.path)
         parts = [p for p in url.path.split("/") if p]
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -530,15 +647,30 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(403, "Forbidden host")
             if method != "GET" and "application/json" not in (self.headers.get("Content-Type") or ""):
                 raise ApiError(415, "JSON required")
+            self.user = None
 
-            if len(parts) >= 4 and parts[1] == "images":
-                return self.images(method, parts[2:], q)
+            # ---- sign-in ----
             con = connect()
             try:
+                self.user = self.session_user(con)
+                if parts[1] == "auth":
+                    result = self.auth(con, method, parts[2:])
+                    con.commit()
+                    return self.send_json(result, 201 if method == "POST" and parts[2:3] == ["setup"] else 200)
+                if auth_enabled(con) and not self.user:
+                    raise ApiError(401, "Please sign in")
+                self.check_role(method, parts[1:])
+                if len(parts) >= 4 and parts[1] == "images":
+                    con.close(); con = None
+                    return self.images(method, parts[2:], q)
+                if parts[1:3] == ["backup", "raw"] and method == "GET":
+                    return self.backup_raw(con)
                 result = self.api(con, method, parts[1:], q)
+                self.log_access(con, method, parts[1:], result)
                 con.commit()
             finally:
-                con.close()
+                if con:
+                    con.close()
             code = 201 if method == "POST" else 200
             self.send_json(result, code)
         except ApiError as e:
@@ -549,6 +681,237 @@ class Handler(BaseHTTPRequestHandler):
             import traceback
             traceback.print_exc()
             self.send_json({"error": str(e)}, 500)
+
+    # ---------- sign-in ----------
+    def session_token(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "md_session":
+                return v
+        return None
+
+    def session_user(self, con):
+        tok = self.session_token()
+        if not tok:
+            return None
+        with _auth_lock:
+            s = SESSIONS.get(tok)
+            if not s:
+                return None
+            limit = lock_seconds(con)
+            if limit and time.time() - s["seen"] > limit + 30:
+                SESSIONS.pop(tok, None)
+                return None
+            s["seen"] = time.time()
+            return dict(s, token=tok)
+
+    def set_cookie_header(self, token, clear=False):
+        self._cookie = (f"md_session={token}; Path=/; HttpOnly; SameSite=Strict" + ("; Max-Age=0" if clear else ""))
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if getattr(self, "_cookie", None):
+            self.send_header("Set-Cookie", self._cookie)
+            self._cookie = None
+        self.end_headers()
+        self.wfile.write(body)
+
+    def start_session(self, con, u):
+        tok = secrets.token_urlsafe(32)
+        with _auth_lock:
+            SESSIONS[tok] = {"uid": u["id"], "name": u["name"], "username": u["username"], "role": u["role"], "seen": time.time()}
+        con.execute("UPDATE users SET last_login=datetime('now','localtime') WHERE id=?", (u["id"],))
+        self.set_cookie_header(tok)
+        return {"id": u["id"], "name": u["name"], "username": u["username"], "role": u["role"]}
+
+    def auth(self, con, method, parts):
+        sub = parts[0] if parts else "status"
+        ip = self.client_address[0]
+        if sub == "status" and method == "GET":
+            on = auth_enabled(con)
+            me = self.user
+            return {"enabled": on, "user": {"id": me["uid"], "name": me["name"], "username": me.get("username"), "role": me["role"]} if me else None,
+                    "lock_minutes": (lock_seconds(con) or 0) // 60,
+                    "users": [dict(r) for r in con.execute("SELECT name, username FROM users WHERE active=1 ORDER BY name")] if on else []}
+        if sub == "setup" and method == "POST":
+            if auth_enabled(con):
+                raise ApiError(409, "Logins are already set up")
+            b = self.read_json()
+            name, username, pin = (b.get("name") or "").strip(), (b.get("username") or "").strip(), str(b.get("pin") or "")
+            if not name or not re.match(r"^[A-Za-z0-9._-]{2,32}$", username):
+                raise ApiError(400, "Enter a name and a user name (letters, numbers, dot, dash)")
+            if not valid_pin(pin):
+                raise ApiError(400, "Use a PIN of 4-12 digits or a password of at least 6 characters")
+            con.execute("DELETE FROM users WHERE username=? COLLATE NOCASE AND active=0", (username,))
+            cur = con.execute("INSERT INTO users(name,username,role,pin_hash) VALUES (?,?,?,?)", (name, username, "owner", hash_pin(pin)))
+            u = dict(con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone())
+            audit(con, {"uid": u["id"], "name": name}, "logins_on", detail="Owner account created; logins turned on", ip=ip)
+            return {"user": self.start_session(con, u)}
+        if sub == "login" and method == "POST":
+            b = self.read_json()
+            username, pin = (b.get("username") or "").strip().lower(), str(b.get("pin") or "")
+            with _auth_lock:
+                cnt, until = FAILED.get(username, [0, 0])
+            if until > time.time():
+                raise ApiError(429, f"Too many attempts. Try again in {int(until - time.time()) + 1} seconds.")
+            r = con.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE AND active=1", (username,)).fetchone()
+            if not r or not check_pin(pin, r["pin_hash"]):
+                cnt += 1
+                wait = 0 if cnt < 5 else min(300, 30 * 2 ** (cnt - 5))
+                with _auth_lock:
+                    FAILED[username] = [cnt, time.time() + wait]
+                audit(con, None, "login_failed", detail=f"User name: {username[:40]}", ip=ip)
+                con.commit()
+                raise ApiError(401, "That user name and PIN don't match" + (f". Locked for {wait} seconds." if wait else "."))
+            with _auth_lock:
+                FAILED.pop(username, None)
+            u = dict(r)
+            out = self.start_session(con, u)
+            audit(con, {"uid": u["id"], "name": u["name"]}, "login", ip=ip)
+            return {"user": out}
+        if sub == "logout" and method == "POST":
+            b = self.read_json()
+            if self.user:
+                with _auth_lock:
+                    SESSIONS.pop(self.user["token"], None)
+                audit(con, self.user, "lock" if b.get("lock") else "logout", ip=ip)
+            self.set_cookie_header("", clear=True)
+            return {"ok": True}
+        if sub == "pin" and method == "PUT":
+            if not self.user:
+                raise ApiError(401, "Please sign in")
+            b = self.read_json()
+            r = con.execute("SELECT * FROM users WHERE id=?", (self.user["uid"],)).fetchone()
+            if not r or not check_pin(str(b.get("current") or ""), r["pin_hash"]):
+                raise ApiError(400, "Your current PIN isn't right")
+            if not valid_pin(b.get("new")):
+                raise ApiError(400, "Use a PIN of 4-12 digits or a password of at least 6 characters")
+            con.execute("UPDATE users SET pin_hash=? WHERE id=?", (hash_pin(str(b["new"])), r["id"]))
+            audit(con, self.user, "pin_changed", "users", r["id"], ip=ip)
+            return {"ok": True}
+        raise ApiError(404, "Not found")
+
+    def check_role(self, method, parts):
+        u = self.user
+        if not u:
+            return                     # logins off: everything allowed, as before
+        head = parts[0] if parts else ""
+        role = u["role"]
+        if role == "owner":
+            return
+        if head in OWNER_ONLY:
+            raise ApiError(403, "Only the practice owner can do this")
+        if head == "settings" and method == "PUT":
+            try:
+                keys = set(json.loads(self.peek_body() or "{}"))
+            except ValueError:
+                keys = set()
+            if keys & set(OWNER_SETTING_KEYS) or role == "front_desk":
+                raise ApiError(403, "Only the practice owner can change these settings")
+        if role == "front_desk" and head in FRONT_DESK_BLOCKED:
+            raise ApiError(403, "Treatment notes are only available to practitioners")
+
+    def peek_body(self):
+        if not hasattr(self, "_body"):
+            n = int(self.headers.get("Content-Length") or 0)
+            self._body = self.rfile.read(n) if n else b""
+        return self._body.decode("utf-8", "replace")
+
+    def log_access(self, con, method, parts, result):
+        """Activity log: every change, and every opening of an individual patient record."""
+        head = parts[0] if parts else ""
+        if head not in PATIENT_TABLES and head not in ("settings", "export", "backup", "restore", "users", "expenses", "tax_payments"):
+            return
+        ip = self.client_address[0]
+        if method == "GET":
+            if head in PATIENT_TABLES and len(parts) == 2 and parts[1].isdigit():
+                rid = int(parts[1])
+                cid, cname = record_owner(con, head, rid, result if isinstance(result, dict) else None)
+                audit(con, self.user, "view", head, rid, cid, cname, ip=ip)
+            elif head == "export":
+                audit(con, self.user, "export", detail="Full data export (JSON)", ip=ip)
+            return
+        action = {"POST": "create", "PUT": "update", "DELETE": "delete"}[method]
+        if head == "intakes" and len(parts) == 3 and parts[2] == "convert":
+            rid = int(parts[1]); action = "convert"
+        elif len(parts) >= 2 and parts[1].isdigit():
+            rid = int(parts[1])
+        else:
+            rid = result.get("id") if isinstance(result, dict) else None
+        if head == "settings":
+            try:
+                keys = ", ".join(sorted(json.loads(self.peek_body() or "{}")))[:300]
+            except ValueError:
+                keys = ""
+            return audit(con, self.user, "settings", detail=f"Changed: {keys}", ip=ip)
+        if head == "backup":
+            return audit(con, self.user, "backup", detail=str((result or {}).get("file", "")), ip=ip)
+        cid, cname = (None, None)
+        if head in PATIENT_TABLES and rid:
+            row = result if isinstance(result, dict) and "id" in result else (getattr(self, "_deleted_row", None) if method == "DELETE" else None)
+            cid, cname = record_owner(con, head, rid, row)
+        detail = None
+        if method == "PUT":
+            try:
+                detail = "Fields: " + ", ".join(sorted(json.loads(self.peek_body() or "{}")))[:300]
+            except ValueError:
+                pass
+        audit(con, self.user, action, head, rid, cid, cname, detail, ip)
+
+    def backup_raw(self, con):
+        """A consistent copy of the database, for the browser to encrypt and download."""
+        tmp = os.path.join(BACKUP_DIR, f".raw-{secrets.token_hex(6)}.db")
+        try:
+            out = sqlite3.connect(tmp)
+            con.backup(out)
+            out.close()
+            with open(tmp, "rb") as fh:
+                data = fh.read()
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        audit(con, self.user, "backup", detail="Encrypted backup downloaded", ip=self.client_address[0])
+        con.commit()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def restore(self, con, body):
+        raw = base64.b64decode(body.get("data") or "", validate=False)
+        if not raw.startswith(b"SQLite format 3\x00"):
+            raise ApiError(400, "That isn't a MeridianDesk database")
+        tmp = os.path.join(BACKUP_DIR, f".restore-{secrets.token_hex(6)}.db")
+        with open(tmp, "wb") as fh:
+            fh.write(raw)
+        try:
+            src = sqlite3.connect(tmp)
+            ok = src.execute("PRAGMA integrity_check").fetchone()[0]
+            tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if ok != "ok" or not {"clients", "projects", "settings"} <= tables:
+                src.close()
+                raise ApiError(400, "That backup is damaged or isn't a MeridianDesk database")
+            safety = make_backup("before-restore")
+            con.commit()
+            src.backup(con)            # copies the backup into the live database
+            src.close()
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        with _auth_lock:
+            SESSIONS.clear()           # accounts may differ in the restored data: everyone signs in again
+        self.set_cookie_header("", clear=True)
+        return {"ok": True, "safety_copy": safety}
 
     # ---------- images ----------
     def send_file(self, path):
@@ -697,6 +1060,14 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 files = sorted(os.listdir(BACKUP_DIR), reverse=True)
                 return {"folder": BACKUP_DIR, "files": files[:50]}
+        if head == "users":
+            return self.users_api(con, method, parts, q)
+        if head == "audit" and method == "GET":
+            return self.audit_list(con, q)
+        if head == "restore" and method == "POST":
+            out = self.restore(con, self.read_json(limit=600_000_000))
+            audit(con, self.user, "restore", detail=f"Database restored from an encrypted backup (previous data kept as {out['safety_copy']})", ip=self.client_address[0])
+            return out
         if head == "export" and method == "GET":
             out = {}
             for t in WRITABLE:
@@ -706,7 +1077,11 @@ class Handler(BaseHTTPRequestHandler):
         if head == "intakes" and len(parts) == 3 and parts[2] == "convert" and method == "POST":
             return self.convert_intake(con, int(parts[1]), self.read_json())
         if head == "projects" and len(parts) == 2 and method == "GET":
-            return self.project_detail(con, int(parts[1]))
+            p = self.project_detail(con, int(parts[1]))
+            if self.user and self.user["role"] == "front_desk":
+                p["entries"] = []          # treatment notes stay with practitioners
+                p["notes_hidden"] = True
+            return p
         if head == "library" and len(parts) == 1 and method == "GET":
             return self.library_lookup(con, q)
 
@@ -746,11 +1121,79 @@ class Handler(BaseHTTPRequestHandler):
         if method == "DELETE" and len(parts) == 2:
             rid = int(parts[1])
             row = con.execute(f"SELECT * FROM {table} WHERE id=?", (rid,)).fetchone()
+            self._deleted_row = dict(row) if row else None
             con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))
             if row:
                 self.touch(con, table, dict(row))
             return {"ok": True}
         raise ApiError(405, "Method not allowed")
+
+    def users_api(self, con, method, parts, q):
+        ip = self.client_address[0]
+        cols = "id, name, username, role, active, last_login, created_at"
+        if method == "GET":
+            return rows(con.execute(f"SELECT {cols} FROM users ORDER BY active DESC, name"))
+        b = self.read_json()
+        if not auth_enabled(con):
+            raise ApiError(409, "Turn on logins first (create the owner account)")
+        if method == "POST" and len(parts) == 1:
+            name, username, pin, role = (b.get("name") or "").strip(), (b.get("username") or "").strip(), str(b.get("pin") or ""), b.get("role")
+            if not name or not re.match(r"^[A-Za-z0-9._-]{2,32}$", username):
+                raise ApiError(400, "Enter a name and a user name (letters, numbers, dot, dash)")
+            if role not in ROLES:
+                raise ApiError(400, "Choose a role")
+            if not valid_pin(pin):
+                raise ApiError(400, "Use a PIN of 4-12 digits or a password of at least 6 characters")
+            if con.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone():
+                raise ApiError(409, "That user name is taken")
+            cur = con.execute("INSERT INTO users(name,username,role,pin_hash) VALUES (?,?,?,?)", (name, username, role, hash_pin(pin)))
+            audit(con, self.user, "user_added", "users", cur.lastrowid, detail=f"{name} ({ROLE_LABEL[role]})", ip=ip)
+            return dict(con.execute(f"SELECT {cols} FROM users WHERE id=?", (cur.lastrowid,)).fetchone())
+        if method == "PUT" and len(parts) == 2:
+            uid = int(parts[1])
+            u = con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            if not u:
+                raise ApiError(404, "Not found")
+            role = b.get("role", u["role"]); active = int(b.get("active", u["active"]))
+            if role not in ROLES:
+                raise ApiError(400, "Choose a role")
+            owners = con.execute("SELECT COUNT(*) FROM users WHERE role='owner' AND active=1 AND id!=?", (uid,)).fetchone()[0]
+            if (u["role"] == "owner" and u["active"]) and (role != "owner" or not active) and owners == 0:
+                raise ApiError(400, "Keep at least one active owner account")
+            name = (b.get("name") or u["name"]).strip()
+            con.execute("UPDATE users SET name=?, role=?, active=? WHERE id=?", (name, role, active, uid))
+            changes = []
+            if b.get("pin"):
+                if not valid_pin(b["pin"]):
+                    raise ApiError(400, "Use a PIN of 4-12 digits or a password of at least 6 characters")
+                con.execute("UPDATE users SET pin_hash=? WHERE id=?", (hash_pin(str(b["pin"])), uid))
+                changes.append("PIN reset")
+            if role != u["role"]:
+                changes.append(f"role -> {ROLE_LABEL[role]}")
+            if active != u["active"]:
+                changes.append("reactivated" if active else "deactivated")
+            if not active or role != u["role"] or b.get("pin"):
+                with _auth_lock:       # sign them out everywhere
+                    for t in [t for t, sv in SESSIONS.items() if sv["uid"] == uid]:
+                        SESSIONS.pop(t, None)
+            audit(con, self.user, "user_changed", "users", uid, detail=f"{name}: {', '.join(changes) or 'details'}", ip=ip)
+            return dict(con.execute(f"SELECT {cols} FROM users WHERE id=?", (uid,)).fetchone())
+        raise ApiError(405, "Method not allowed")
+
+    def audit_list(self, con, q):
+        where, args = [], []
+        for k, col in (("user_id", "user_id"), ("client_id", "client_id"), ("action", "action")):
+            if q.get(k):
+                where.append(f"{col}=?"); args.append(q[k])
+        if q.get("from"):
+            where.append("at >= ?"); args.append(q["from"])
+        if q.get("to"):
+            where.append("at < ?"); args.append(q["to"])
+        if q.get("q"):
+            where.append("(client_name LIKE ? OR user_name LIKE ? OR detail LIKE ?)"); args += [f"%{q['q']}%"] * 3
+        limit = min(int(q.get("limit") or 500), 20000)
+        sql = "SELECT * FROM audit_log" + (" WHERE " + " AND ".join(where) if where else "") + f" ORDER BY id DESC LIMIT {limit}"
+        return rows(con.execute(sql, args))
 
     @staticmethod
     def clean(table, body):

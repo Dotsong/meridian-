@@ -19,6 +19,17 @@ no cloud, no accounts.
 - **Dashboard** - animated organ clock, weekly treatments chart, project status.
 - Light / dark theme, animations (respecting reduced-motion), daily backups.
 
+## Clinical notes, superbills and security
+
+- **Treatment notes** in SOAP layout with templates, "copy from last visit", tongue/pulse
+  quick-picks and a body-map point picker (front/back, by channel, sides).
+- **Progress tracking**: pain and custom measures per visit, charted on the case and patient record.
+- **Superbills**: CPT codes per invoice line, ICD-10 codes per case/invoice, provider NPI/license/tax ID;
+  printable per visit or for a date range.
+- **Logins** (optional): owner / practitioner / front-desk roles enforced by the server, PINs stored
+  as PBKDF2 hashes, auto-lock, an **activity log** of sign-ins, changes and record views, and
+  **encrypted backups** (AES-256-GCM in the browser via Web Crypto) with restore.
+
 ## Schedule
 
 Calendar (day / week / month), timeline and list views. Drag patients from the side panel onto

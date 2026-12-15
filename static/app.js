@@ -23,7 +23,11 @@ const nl = (s) => h(s || "");
 async function api(path, opts = {}) {
   const init = { method: opts.method || "GET", headers: {} };
   if (init.method !== "GET") { init.body = JSON.stringify(opts.body ?? {}); init.headers["Content-Type"] = "application/json"; }
-  const r = await fetch("/api/" + path, init);
+  let r = await fetch("/api/" + path, init);
+  if (r.status === 401 && !path.startsWith("auth/") && typeof showLogin === "function") {
+    await showLogin(null, true);             // signed out or locked: sign in, then carry on
+    r = await fetch("/api/" + path, init);
+  }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) { toast(data.error || "Something went wrong"); throw new Error(data.error); }
   return data;
@@ -163,12 +167,13 @@ async function route() {
       case "library": await libraryView(parts[1] || "points", parts[2] ? +parts[2] : null); break;
       case "schedule": await scheduleView(parts); break;
       case "billing":
-        if (parts[1] === "account" && parts[2]) await billingAccountView(+parts[2]);
+        if (parts[1] === "superbill" && parts[2]) await superbillView(parts);
+        else if (parts[1] === "account" && parts[2]) await billingAccountView(+parts[2]);
         else if (parts[1] === "invoice" && parts[2]) await invoiceView(+parts[2]);
         else await billingView(parts[1] || "pending");
         break;
       case "taxes": await taxesView(parts[1]); break;
-      case "settings": await settingsView(); break;
+      case "settings": parts[1] === "audit" ? await auditView(parts) : await settingsView(); break;
       case "diagnose": await diagnoseView(parts[1] ? +parts[1] : null); break;
       default: view().innerHTML = `<p>Page not found.</p>`;
     }
@@ -380,7 +385,7 @@ async function newProject(preset = {}) {
 async function projectDetail(id, tab) {
   const [p] = await Promise.all([api(`projects/${id}`), lib()]);
   const tabs = [["overview", "Overview"], ["tasks", `Tasks (${p.tasks.filter((t) => t.status !== "done").length})`],
-    ["log", p.kind === "patient_case" ? `Treatments (${p.entries.length})` : `Log (${p.entries.length})`], ["intake", "Intake"]];
+    ["log", p.kind === "patient_case" ? `Treatments (${p.entries.length})` : `Log (${p.entries.length})`], ["intake", "Intake"]].filter(([k]) => k !== "log" || !p.notes_hidden);
   view().innerHTML = `
   <div class="page-head"><div><a class="small" href="#/projects">← Projects</a><h1>${h(p.title)}</h1>
     <div class="row">${pill("kind", p.kind)}${pill("status", p.status)}${p.priority !== "normal" ? pill("x", p.priority) : ""}
@@ -400,7 +405,7 @@ async function projectDetail(id, tab) {
   $("#del").onclick = async () => { if (confirmBox("Delete this project with all its tasks and log entries?")) { await api(`projects/${id}`, { method: "DELETE" }); location.hash = "#/projects"; } };
   const T = $("#tab");
   if (tab === "tasks") return projectTasks(p, T);
-  if (tab === "log") return projectLog(p, T);
+  if (tab === "log") return p.notes_hidden ? (T.innerHTML = `<div class="card empty">Treatment notes are only available to practitioners.</div>`) : projectLog(p, T);
   if (tab === "intake") {
     T.innerHTML = p.intakes.length ? p.intakes.map((it) => { const a = JSON.parse(it.data || "{}"); return `${intakeSafetyHtml(a)}<div class="card"><h3>${h(lab("kind", it.kind))} intake · ${fmtDate(it.submitted_at)}</h3>${answersHtml(it.kind, a)}</div>`; }).join("")
       : `<div class="card empty">This project wasn't created from an intake form.</div>`;
@@ -412,9 +417,11 @@ async function projectDetail(id, tab) {
   T.innerHTML = `
   ${flags.length ? `<div class="caution"><b>Safety flags from intake:</b> ${flags.map(h).join(" · ")}</div>` : ""}
   <div class="grid g2">
-    <div class="card"><h3>Description</h3><div class="pre">${nl(p.description) || '<span class="muted">No description.</span>'}</div>
-      ${p.goals ? `<h3 style="margin-top:14px">Goals</h3><div class="pre">${nl(p.goals)}</div>` : ""}</div>
-    <div>
+    <div>${p.kind === "patient_case" ? `<div class="card"><div class="row"><h3 class="grow" style="margin:0">Diagnosis codes <span class="small muted">ICD-10</span></h3><button class="btn sm no-print" id="icd-edit">${p.icd10 ? "Edit" : "+ Add"}</button></div>
+        <div class="code-row">${codeChips(p.icd10) || `<span class="small muted">Used on invoices and superbills for this case.</span>`}</div></div>` : ""}
+      <div class="card"><h3>Description</h3><div class="pre">${nl(p.description) || '<span class="muted">No description.</span>'}</div>
+      ${p.goals ? `<h3 style="margin-top:14px">Goals</h3><div class="pre">${nl(p.goals)}</div>` : ""}</div></div>
+    <div>${p.kind === "patient_case" && !p.notes_hidden ? progressHtml(p.entries) : ""}
       ${p.kind === "patient_case" ? `<div class="card"><h3>TCM patterns <button class="btn sm" id="addpat">+ Add</button></h3>
         ${p.patterns.length ? p.patterns.map((x) => `<div style="margin:8px 0 12px"><a href="#/library/patterns/${x.id}"><b>${h(x.name)}</b></a> <button class="btn ghost sm" data-rm="${x.id}">remove</button>
           <div class="small muted">${h(x.principle)}</div><div>${pointChips(x.points)}</div><div>${nameChips(x.formulas, "formulas")}</div></div>`).join("")
@@ -425,6 +432,7 @@ async function projectDetail(id, tab) {
         ${p.tasks.length ? `<div class="bar"><i style="width:${Math.round(100 * done / p.tasks.length)}%"></i></div>` : ""}</div>
       ${p.entries[0] ? `<div class="card"><h3>Latest entry <a class="small" href="#/projects/${id}/log">All →</a></h3>${entryHtml(p.entries[0])}</div>` : ""}
     </div></div>`;
+  if ($("#icd-edit")) $("#icd-edit").onclick = () => icdPicker({ title: "Diagnosis codes for this case (ICD-10)", value: p.icd10, onSave: async (v) => { await api(`projects/${id}`, { method: "PUT", body: { icd10: v } }); route(); } });
   const ids = () => (p.pattern_ids || "").split(",").filter(Boolean);
   $("#addpat") && ($("#addpat").onclick = () => openModal({
     title: "Link a pattern", saveLabel: "Link",
@@ -464,7 +472,8 @@ function entryHtml(e) {
     .filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${nl(v)}</dd>`).join("")
     + (e.points ? `<dt>Points</dt><dd>${pointChips(e.points)}</dd>` : "")
     + (e.herbs ? `<dt>Herbs / formula</dt><dd>${nl(e.herbs)}</dd>` : "")
-    + [["Techniques", e.techniques], ["Response", e.response], ["Next steps", e.next_steps]].filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${nl(v)}</dd>`).join("");
+    + [["Techniques", e.techniques], ["Response", e.response], ["Next steps", e.next_steps]].filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${nl(v)}</dd>`).join("")
+    + (() => { const ms = Object.entries(safeJson(e.measures, {})); return ms.length ? `<dt>Measures</dt><dd>${ms.map(([k, v]) => `<span class="ms-pill">${h(k.replace(" (0-10)", ""))} <b>${h(String(v))}</b>${/0-10/.test(k) ? "/10" : ""}</span>`).join(" ")}</dd>` : ""; })();
   return `<div class="entry ${h(e.kind)}"><div class="when">${fmtDate(e.date)} · ${h(cap(e.kind))}</div>
     ${e.summary ? `<div class="pre"><b>${nl(e.summary)}</b></div>` : ""}${rows ? `<dl class="kv">${rows}</dl>` : ""}</div>`;
 }
@@ -516,6 +525,7 @@ function projectLog(p, T) {
     ];
     if (isT) fields.push(
       { k: "chief_complaint", label: "Chief complaint today", full: true },
+      { k: "measures", label: "Measures", type: "hidden" },
       { k: "tongue", label: "Tongue" }, { k: "pulse", label: "Pulse" },
       { k: "diagnosis", label: "TCM diagnosis / pattern", full: true },
       { k: "points", label: "Points", full: true, hint: "e.g. LI-4, LR-3, ST-36 (bilateral)" },
@@ -530,11 +540,13 @@ function projectLog(p, T) {
       onInput: isT ? (v, bg) => { $("#pv", bg).innerHTML = safetyCheck(v, flags); } : null,
       onSave: async (v) => {
         v.project_id = p.id;
+        if (v.measures === "{}") v.measures = "";
         if (e.id) await api(`entries/${e.id}`, { method: "PUT", body: v }); else await api("entries", { method: "POST", body: v });
         if (p.status === "planned" && v.kind === "treatment") await api(`projects/${p.id}`, { method: "PUT", body: { status: "active" } });
         route();
       },
     });
+    if (isT) enhanceTreatmentForm(m, p, e);
     const fp = $("#frompat", m.bg);
     if (fp) fp.onchange = () => {
       const pat = LIB.data.patterns.find((x) => x.id == fp.value); if (!pat) return;
@@ -578,7 +590,9 @@ async function clientDetail(id) {
   <div class="grid g2"><div class="card"><h3>Details</h3><dl class="kv">${CLIENT_FIELDS.filter((f) => f.k !== "name" && f.k !== "kind" && c[f.k]).map((f) => `<dt>${f.label}</dt><dd>${h(f.k === "dob" ? fmtDate(c[f.k]) : c[f.k])}</dd>`).join("") || "<dd class='muted'>No details.</dd>"}</dl></div>
   <div><div class="card"><h3>Projects</h3>${projects.length ? `<ul class="list">${projects.map((p) => `<li>${pill("kind", p.kind)}<a class="grow" href="#/projects/${p.id}">${h(p.title)}</a>${pill("status", p.status)}</li>`).join("")}</ul>` : `<div class="empty">None yet.</div>`}</div>
   <div class="card"><h3>Intake forms</h3>${intakes.length ? `<ul class="list">${intakes.map((i) => `<li><a href="#/intakes/${i.id}">${h(lab("kind", i.kind))} intake</a><span class="muted small">${fmtDate(i.submitted_at)}</span></li>`).join("")}</ul>` : `<div class="empty">None.</div>`}</div>
-  <div id="client-sched"></div><div id="client-billing"></div></div></div>`;
+  <div id="client-sched"></div><div id="client-billing"></div><div id="client-progress"></div>
+  ${can.owner() ? `<p class="small no-print"><a href="#/settings/audit/client/${id}">Who has opened or changed this record →</a></p>` : ""}</div></div>`;
+  clientProgressCard(id, $("#client-progress")).catch((e) => console.error(e));
   clientScheduleCard(id, $("#client-sched")).catch((e) => console.error(e));
   clientBillingCard(id, $("#client-billing")).catch((e) => console.error(e));
   $("#ed").onclick = () => openModal({ title: "Edit record", fields: CLIENT_FIELDS, values: c, onSave: async (v) => { await api(`clients/${id}`, { method: "PUT", body: v }); route(); } });
@@ -700,18 +714,20 @@ function libDetail(type, x) {
 
 /* ---------------- settings ---------------- */
 async function settingsView() {
-  const [s, b] = await Promise.all([api("settings"), api("backup")]);
+  const [s, b] = await Promise.all([api("settings"), can.owner() ? api("backup") : Promise.resolve(null)]);
   view().innerHTML = `<div class="page-head"><div><h1>Settings &amp; backup</h1></div></div>
   <div class="grid g2">
     <div class="card"><h3>Practice</h3><form id="sf" class="form">
       <label class="full">Practice name<input name="practice_name" value="${h(s.practice_name || "")}"></label>
       <label class="full">Practitioner (default owner)<input name="practitioner" value="${h(s.practitioner || "")}"></label>
       <div><button class="btn primary">Save</button></div></form></div>
-    <div class="card"><h3>Backups</h3>
-      <p class="small">A backup is made automatically the first time you start the app each day (last 30 kept). Copy the backups folder to a USB drive or encrypted cloud folder regularly.</p>
-      <div class="row"><button class="btn primary" id="bk">Back up now</button><button class="btn" id="ex">Export everything (JSON)</button></div>
+    ${b ? `<div class="card"><h3>Backups</h3>
+      <p class="small">A backup is made automatically the first time you start the app each day (last 30 kept) in the backups folder on this computer. For a copy to keep somewhere else (USB drive, cloud storage), download an <b>encrypted backup</b>: it's locked with a password you choose.</p>
+      <div class="row"><button class="btn primary" id="ebk">Download encrypted backup</button><button class="btn" id="rbk">Restore from backup</button></div>
+      <div class="row" style="margin-top:8px"><button class="btn sm" id="bk">Back up now (this computer)</button><button class="btn sm" id="ex">Export everything (JSON)</button></div>
       <p class="small muted" style="word-break:break-all">Folder: ${h(b.folder)}</p>
-      <ul class="list small">${b.files.slice(0, 8).map((f) => `<li>${h(f)}</li>`).join("")}</ul></div>
+      <ul class="list small">${b.files.filter((f) => f.endsWith(".db")).slice(0, 6).map((f) => `<li>${h(f)}</li>`).join("")}</ul></div>` : ""}
+    <div id="sec-card" class="span-all"></div>
     <div class="card"><h3>Billing &amp; taxes</h3>
       <p class="small">Price list, invoice details, payment terms and sales tax are set on the Billing page. Your tax profile and set-aside rate are on the Practice taxes page.</p>
       <div class="row"><a class="btn" href="#/billing">Billing</a><button class="btn" id="bset">Billing settings</button><a class="btn" href="#/taxes">Practice taxes</a></div></div>
@@ -730,8 +746,10 @@ async function settingsView() {
   $("#fi").onchange = async (e) => { await api("settings", { method: "PUT", body: { fetch_images: e.target.checked ? "1" : "0" } }); toast("Saved"); };
   $("#dlall").onclick = (e) => downloadAllHerbPhotos(e.target, $("#dlout"));
   $("#bset").onclick = () => billingSettingsModal(s);
-  $("#bk").onclick = async () => { const r = await api("backup", { method: "POST" }); toast(`Backup saved: ${r.file}`); settingsView(); };
-  $("#ex").onclick = async () => {
+  if ($("#ebk")) { $("#ebk").onclick = encryptedBackupModal; $("#rbk").onclick = restoreBackupModal; }
+  securitySettingsCard($("#sec-card")).catch((e) => console.error(e));
+  if ($("#bk")) $("#bk").onclick = async () => { const r = await api("backup", { method: "POST" }); toast(`Backup saved: ${r.file}`); settingsView(); };
+  if ($("#ex")) $("#ex").onclick = async () => {
     const data = await api("export");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
@@ -785,7 +803,9 @@ document.addEventListener("DOMContentLoaded", function boot() {
   setupTheme();
   setupSearch();
   $("#new-project").onclick = () => newProject();
-  api("settings").then((s) => { if (s.practice_name) $("#practice-name").textContent = s.practice_name; });
-  window.addEventListener("hashchange", route);
-  route();
+  fetch("/api/public/info").then((r) => r.json()).then((s) => { if (s.practice_name) $("#practice-name").textContent = s.practice_name; }).catch(() => {});
+  secInit().finally(() => {
+    window.addEventListener("hashchange", route);
+    route();
+  });
 });

@@ -78,6 +78,19 @@ def build_db(path):
         last = max(e[0] for e in entries)
         con.execute("UPDATE projects SET updated_at=? WHERE id=?", (stamp(min(last, 0), "17:00:00"), pid[pi]))
 
+    # Diagnosis codes on the cases and measures on each treatment (for superbills and progress charts)
+    icd = {0: "G44.209, G47.00", 1: "M25.561, M76.31", 2: "N97.9, N94.6", 3: "E11.42, G62.9", 4: "N95.1, G47.00"}
+    for pi, codes in icd.items():
+        con.execute("UPDATE projects SET icd10=? WHERE id=?", (codes, pid[pi]))
+    curves = {0: {"Pain (0-10)": [7, 6, 5, 3, 2], "Sleep quality (0-10)": [3, 4, 5, 6, 7], "Headaches per week": [4, 2, 1, 0, 1]},
+              1: {"Pain (0-10)": [6, 4, 3, 1], "Function (0-10)": [4, 6, 7, 9]},
+              2: {"Cramping (0-10)": [7, 6, 5, 3], "Cycle length (days)": [34, 33, 32, 31]},
+              4: {"Hot flushes per day": [8, 6, 5], "Sleep quality (0-10)": [3, 4, 6]}}
+    for pi, series in curves.items():
+        ids = [r[0] for r in con.execute("SELECT id FROM entries WHERE project_id=? AND kind='treatment' ORDER BY date, id", (pid[pi],))]
+        for k, eid in enumerate(ids):
+            con.execute("UPDATE entries SET measures=? WHERE id=?", (json.dumps({n: v[k] for n, v in series.items() if k < len(v)}), eid))
+
     # Inbox: three sample messages already imported by the parser, plus two form submissions.
     parsed = parse_samples()
     for n, (idx, off) in enumerate([(3, -1), (4, 0), (0, -2)]):
@@ -103,6 +116,7 @@ def build_db(path):
 
     build_billing(con, base, day, cid, pid)
     build_schedule(con, base, day, cid, pid)
+    con.execute("UPDATE invoices SET dx=(SELECT icd10 FROM projects WHERE projects.id=invoices.project_id) WHERE project_id IS NOT NULL")
 
     con.execute("CREATE TABLE demo_images (kind TEXT, rid INTEGER, query TEXT, wm_src TEXT, wm_meta TEXT, "
                 "wm_none INTEGER DEFAULT 0, user_data TEXT, PRIMARY KEY(kind, rid))")
@@ -124,7 +138,9 @@ def build_billing(con, base, day, cid, pid):
         "practice_address": "214 Elm Street, Suite 3\nSpringfield",
         "practice_phone": "(555) 610-2200", "practice_email": "hello@willowpine.example.com",
         "invoice_prefix": "WP", "payment_terms": "0", "sales_tax_rate": "6",
-        "billing_prices": "Initial consultation & acupuncture | 120 | n\nFollow-up acupuncture | 85 | n\nCupping or gua sha (add-on) | 25 | n\n"
+        "provider_name": "Lin Avery", "provider_credentials": "L.Ac., Dipl. OM (demo)", "provider_npi": "0000000000 (demo)",
+        "provider_license": "Demo license #000000", "place_of_service": "11",
+        "billing_prices": "Initial consultation & acupuncture | 120 | n | 97810\nFollow-up acupuncture | 85 | n | 97810\nCupping or gua sha (add-on) | 25 | n\n"
                           "Herbal formula, 1 week (granules) | 35 | y\nPackage: 6 follow-up treatments | 465 | n\nMissed appointment fee | 40 | n",
         "invoice_footer": "Thank you! Card, cash, check and HSA/FSA cards accepted. Questions about your bill: (555) 610-2200.",
         "tax_set_aside_pct": "25",
@@ -145,7 +161,8 @@ def build_billing(con, base, day, cid, pid):
         cur = con.execute("INSERT INTO invoices(number,client_id,bill_to,project_id,date,due_date,status,items,subtotal_cents,tax_cents,total_cents,notes) "
                           "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                           (num, cid[client], client, project, d0, day(d + due), status,
-                           json.dumps([{"desc": a, "qty": q, "price_cents": p, "taxable": t} for a, q, p, t in items]), sub, tax, sub + tax, notes))
+                           json.dumps([dict({"desc": a, "qty": q, "price_cents": p, "taxable": t}, **({"cpt": "97810"} if "acupuncture" in a.lower() else {})) for a, q, p, t in items]),
+                           sub, tax, sub + tax, notes))
         return cur.lastrowid, sub + tax
 
     def pay(client, d, amount, method, inv=None, ref=""):

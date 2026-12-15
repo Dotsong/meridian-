@@ -111,6 +111,70 @@ Importing from an email or message:
     sample intakes when you're done; they are tagged "Sample".
 
 ------------------------------------------------------------
+TREATMENT NOTES AND PROGRESS
+------------------------------------------------------------
+Patient case -> Treatments -> "+ Treatment". The form is laid out as
+S / O / A / P (subjective, objective, assessment, plan).
+  - "Start from a template" fills empty fields for common visit types
+    (follow-up, initial, pain, sleep/anxiety, fertility, digestion,
+    herbal consult) and adds the matching measures.
+  - "Copy from last visit" copies diagnosis, points, herbs and techniques
+    into empty fields.
+  - Tongue and pulse: tap the quick-pick words instead of typing.
+  - Points: "Pick on body map" opens front and back body maps. Tap points,
+    filter by channel, or search by code, pinyin or English name. Tap the
+    side label on a chosen point to switch both sides / left / right.
+  - Measures: pain (0-10) is always there; add your own (sleep quality,
+    headaches per week, hot flushes per day...). Leave blank to skip.
+  - The case Overview and the patient's record chart each measure visit
+    by visit ("Treatment progress"), with a "Show as table" option.
+
+------------------------------------------------------------
+SUPERBILLS
+------------------------------------------------------------
+For patients who claim reimbursement from their insurer themselves.
+  - Billing settings -> provider name, credentials, NPI, license number,
+    tax ID (or the EIN from Practice taxes) and place of service (11 =
+    office). Add a CPT code as a 4th column in the price list, e.g.
+    "Follow-up acupuncture | 85 | n | 97810".
+  - Patient case -> Overview -> Diagnosis codes: add ICD-10 codes (search
+    the starter list or type any code). New invoices for the case pick
+    them up; you can change them per invoice ("Edit codes").
+  - Invoice lines have a CPT column (97810 / 97811 / 97813 / 97814 and
+    other common codes are suggested).
+  - "Superbill" on an invoice gives one visit; "Superbill" on a billing
+    account gives every visit in a date range. Print or save as PDF.
+    Anything insurers usually need but is missing is listed on screen.
+  - The code lists are a starting point, not a coding reference: check
+    codes against the patient's insurer.
+
+------------------------------------------------------------
+LOGINS, ACTIVITY LOG AND ENCRYPTED BACKUPS
+------------------------------------------------------------
+Settings -> Logins & security -> "Turn on logins". You become the owner.
+  - Add people with a role:
+      Owner         everything, incl. people, activity log, backups, taxes
+      Practitioner  everything else, incl. treatment notes
+      Front desk    schedule, intake, contact details, billing; no
+                    treatment notes
+  - Each person signs in with a PIN (4-12 digits) or a password. The
+    screen locks after a few idle minutes (choose 2-60 minutes) and on
+    "Lock" in the side menu; the page is cleared while locked. Five wrong
+    PINs lock that name out for a while.
+  - PINs are stored only as salted PBKDF2 hashes. A forgotten PIN can be
+    reset by an owner; keep at least two owners if you can.
+  - Activity log (Settings, owner only): every sign-in, every change,
+    and every time a patient record, case, intake, invoice or appointment
+    was opened, with who and when. Filter by person, action, patient or
+    date; export CSV. On a patient's record: "Who has opened or changed
+    this record".
+  - Encrypted backup (Settings -> Backups): downloads all data as one file
+    locked with a password you choose (AES-256). Keep it on a USB drive
+    or in cloud storage. Without the password nobody can open it, and it
+    can't be recovered if lost. "Restore from backup" puts it back (the
+    current data is saved in the backups folder first).
+
+------------------------------------------------------------
 SCHEDULE
 ------------------------------------------------------------
 Work -> Schedule. Four views: Calendar, Timeline, List and Summary.
