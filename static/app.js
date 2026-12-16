@@ -12,7 +12,8 @@ const LABELS = {
 };
 const lab = (group, v) => (LABELS[group] && LABELS[group][v]) || v || "";
 const pill = (group, v) => (v ? `<span class="pill ${h(v)}">${h(lab(group, v))}</span>` : "");
-const today = () => new Date().toISOString().slice(0, 10);
+// local date (toISOString alone is UTC, which turns into tomorrow in the evening)
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 const fmtDate = (d) => {
   if (!d) return "";
   const x = new Date(d.length <= 10 ? d + "T00:00" : d.replace(" ", "T"));
@@ -391,8 +392,9 @@ async function projectDetail(id, tab) {
     <div class="row">${pill("kind", p.kind)}${pill("status", p.status)}${p.priority !== "normal" ? pill("x", p.priority) : ""}
       ${p.client_name ? `<a href="#/clients/${p.client_id}">${h(p.client_name)}</a>` : ""}
       ${p.owner ? `<span class="muted small">Owner: ${h(p.owner)}</span>` : ""}
-      ${p.due_date ? `<span class="muted small">Due ${fmtDate(p.due_date)}</span>` : ""}</div></div>
-    <div class="row no-print">${p.client_id ? `<button class="btn" id="pinv">Invoice</button>` : ""}<button class="btn" id="edit">Edit</button><button class="btn" onclick="print()">Print</button><button class="btn danger" id="del">Delete</button></div></div>
+      ${p.status === "done" && p.completed_at ? `<span class="muted small">Completed ${fmtDate(p.completed_at)}</span>` : p.due_date ? `<span class="muted small">Due ${fmtDate(p.due_date)}</span>` : ""}</div></div>
+    <div class="row no-print">${["done", "cancelled"].includes(p.status) ? `<button class="btn" id="reopen" title="Set this ${p.kind === "patient_case" ? "case" : "project"} back to active">Reopen</button>` : `<button class="btn primary" id="complete">✓ Mark complete</button>`}
+      ${p.client_id ? `<button class="btn" id="pinv">Invoice</button>` : ""}<button class="btn" id="edit">Edit</button><button class="btn" onclick="print()">Print</button><button class="btn danger" id="del">Delete</button></div></div>
   <div class="tabs">${tabs.map(([k, t]) => `<a href="#/projects/${id}/${k}" class="${tab === k ? "on" : ""}">${t}</a>`).join("")}</div>
   <div id="tab"></div>`;
   if ($("#pinv")) $("#pinv").onclick = () => {
@@ -400,6 +402,8 @@ async function projectDetail(id, tab) {
     const last = p.entries.find((e) => e.kind === "treatment");
     invoiceEditor({ clientId: p.client_id, projectId: p.id, prefillItems: last ? [{ desc: `Treatment ${fmtDate(last.date)}${last.techniques ? ` (${last.techniques})` : ""}`.slice(0, 120), qty: 1, price_cents: 0, taxable: false }] : undefined });
   };
+  if ($("#complete")) $("#complete").onclick = () => completeProject(p);
+  if ($("#reopen")) $("#reopen").onclick = async () => { await api(`projects/${id}`, { method: "PUT", body: { status: "active" } }); toast(`${p.kind === "patient_case" ? "Case" : "Project"} reopened`); route(); };
   $("#edit").onclick = async () => openModal({ title: "Edit project", fields: await projectFields(p), values: p,
     onSave: async (v) => { await api(`projects/${id}`, { method: "PUT", body: v }); route(); } });
   $("#del").onclick = async () => { if (confirmBox("Delete this project with all its tasks and log entries?")) { await api(`projects/${id}`, { method: "DELETE" }); location.hash = "#/projects"; } };
@@ -415,6 +419,8 @@ async function projectDetail(id, tab) {
   const done = p.tasks.filter((t) => t.status === "done").length;
   const flags = p.intakes.flatMap((it) => splitList(JSON.parse(it.data || "{}").safety_flags));
   T.innerHTML = `
+  ${p.status === "done" ? `<div class="card done-card"><div class="row"><span class="done-tick" aria-hidden="true">✓</span><h3 class="grow" style="margin:0">${p.kind === "patient_case" ? "Case" : "Project"} completed${p.completed_at ? ` · ${fmtDate(p.completed_at)}` : ""}</h3><button class="btn sm no-print" id="outcome-edit">Edit</button></div>
+    ${p.outcome ? `<div class="pre">${nl(p.outcome)}</div>` : `<div class="small muted">No outcome summary recorded.</div>`}</div>` : ""}
   ${flags.length ? `<div class="caution"><b>Safety flags from intake:</b> ${flags.map(h).join(" · ")}</div>` : ""}
   <div class="grid g2">
     <div>${p.kind === "patient_case" ? `<div class="card"><div class="row"><h3 class="grow" style="margin:0">Diagnosis codes <span class="small muted">ICD-10</span></h3><button class="btn sm no-print" id="icd-edit">${p.icd10 ? "Edit" : "+ Add"}</button></div>
@@ -432,6 +438,7 @@ async function projectDetail(id, tab) {
         ${p.tasks.length ? `<div class="bar"><i style="width:${Math.round(100 * done / p.tasks.length)}%"></i></div>` : ""}</div>
       ${p.entries[0] ? `<div class="card"><h3>Latest entry <a class="small" href="#/projects/${id}/log">All →</a></h3>${entryHtml(p.entries[0])}</div>` : ""}
     </div></div>`;
+  if ($("#outcome-edit")) $("#outcome-edit").onclick = () => completeProject(p);
   if ($("#icd-edit")) $("#icd-edit").onclick = () => icdPicker({ title: "Diagnosis codes for this case (ICD-10)", value: p.icd10, onSave: async (v) => { await api(`projects/${id}`, { method: "PUT", body: { icd10: v } }); route(); } });
   const ids = () => (p.pattern_ids || "").split(",").filter(Boolean);
   $("#addpat") && ($("#addpat").onclick = () => openModal({
@@ -440,6 +447,42 @@ async function projectDetail(id, tab) {
     onSave: async (v) => { await api(`projects/${id}`, { method: "PUT", body: { pattern_ids: [...ids(), v.pid].join(",") } }); route(); },
   }));
   $$("[data-rm]").forEach((b) => b.onclick = async () => { await api(`projects/${id}`, { method: "PUT", body: { pattern_ids: ids().filter((x) => x !== b.dataset.rm).join(",") } }); route(); });
+}
+
+// A short course-of-care summary to start the outcome note from: visits, dates and how each measure moved.
+function courseSummary(p) {
+  const tx = p.entries.filter((e) => e.kind === "treatment").map((e) => e.date).filter(Boolean).sort();
+  const lines = [];
+  if (tx.length) lines.push(`${tx.length} treatment${tx.length === 1 ? "" : "s"}${tx.length > 1 ? `, ${fmtDate(tx[0])} to ${fmtDate(tx[tx.length - 1])}` : ` on ${fmtDate(tx[0])}`}.`);
+  const S = typeof measureSeries === "function" ? measureSeries(p.entries) : {};
+  const moved = Object.entries(S).filter(([, pts]) => pts.length > 1).map(([k, pts]) => `${k}: ${pts[0].v} → ${pts[pts.length - 1].v}`);
+  if (moved.length) lines.push(moved.join("; ") + ".");
+  return lines.join("\n");
+}
+async function completeProject(p) {
+  const isCase = p.kind === "patient_case", already = p.status === "done";
+  // upcoming bookings tied to this case, so they don't stay on the calendar by accident
+  const upcoming = already ? [] : (await api(`appointments?project_id=${p.id}`).catch(() => []))
+    .filter((a) => ["scheduled", "confirmed", "waiting"].includes(a.status) && (!a.start || a.start.slice(0, 10) >= today()));
+  const start = courseSummary(p);
+  openModal({
+    title: already ? "Outcome summary" : `Mark ${isCase ? "case" : "project"} complete`, saveLabel: already ? "Save" : "Mark complete",
+    fields: [
+      { k: "completed_at", label: "Completed on", type: "date", req: true },
+      { k: "outcome", label: isCase ? "Outcome / discharge summary" : "Outcome", type: "textarea", full: true, rows: 6,
+        hint: isCase ? "Results, goals met, home care and when to return" : "" },
+    ],
+    values: { completed_at: p.completed_at || today(), outcome: p.outcome || (start ? `${start}\n` : "") },
+    extra: upcoming.length ? `<label class="full chk" style="flex-wrap:wrap"><input type="checkbox" id="cx-upcoming" checked> Cancel ${upcoming.length} upcoming appointment${upcoming.length === 1 ? "" : "s"} for this case
+      <span class="hint">${upcoming.map((a) => a.start ? fmtDate(a.start.slice(0, 10)) : "waiting list").join(", ")}</span></label>` : "",
+    onSave: async (v) => {
+      const cancel = upcoming.length && document.getElementById("cx-upcoming")?.checked;
+      await api(`projects/${p.id}`, { method: "PUT", body: { status: "done", completed_at: v.completed_at, outcome: v.outcome } });
+      if (cancel) for (const a of upcoming) await api(`appointments/${a.id}`, { method: "PUT", body: { status: "cancelled" } });
+      toast(already ? "Outcome saved" : `${isCase ? "Case" : "Project"} marked complete${cancel ? ` · ${upcoming.length} appointment${upcoming.length === 1 ? "" : "s"} cancelled` : ""}`);
+      route();
+    },
+  });
 }
 
 function projectTasks(p, T) {

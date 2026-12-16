@@ -102,7 +102,7 @@ class ApiError extends Error { constructor(code, msg) { super(msg); this.code = 
 /* ---------------- same rules as server.py ---------------- */
 const WRITABLE = {
   clients: ["name", "kind", "email", "phone", "dob", "address", "emergency_contact", "notes"],
-  projects: ["title", "kind", "status", "priority", "client_id", "owner", "start_date", "due_date", "budget", "description", "goals", "pattern_ids", "icd10"],
+  projects: ["title", "kind", "status", "priority", "client_id", "owner", "start_date", "due_date", "budget", "description", "goals", "pattern_ids", "icd10", "completed_at", "outcome"],
   tasks: ["project_id", "title", "status", "assignee", "due_date", "sort"],
   entries: ["project_id", "kind", "date", "summary", "chief_complaint", "tongue", "pulse", "diagnosis", "points", "herbs", "techniques", "response", "next_steps", "measures"],
   intakes: ["kind", "status", "name", "email", "phone", "summary", "data", "client_id", "project_id"],
@@ -328,7 +328,10 @@ function api(db, method, parts, q, body) {
     const rid = +parts[1], d = clean(table, body), cols = Object.keys(d);
     if (cols.length) {
       let sets = cols.map((c) => `${c}=?`).join(",");
-      if (table === "projects") sets += ",updated_at=datetime('now','localtime')";
+      if (table === "projects") {
+        sets += ",updated_at=datetime('now','localtime')";
+        if ("status" in d && !("completed_at" in d)) sets += d.status === "done" ? ",completed_at=COALESCE(completed_at, date('now','localtime'))" : ",completed_at=NULL";
+      }
       db.run(`UPDATE ${table} SET ${sets} WHERE id=?`, [...Object.values(d), rid]);
     }
     const row = get(db, `SELECT * FROM ${table} WHERE id=?`, [rid]);

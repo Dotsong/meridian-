@@ -1071,3 +1071,8 @@ body.locked { overflow: hidden; }
 @media print { .lock-screen { display: none; } }
 .form > .full, .form > .measures, .form > .soap-h, .form > .soap-tools { grid-column: 1 / -1; }
 .pp-sel { align-items: flex-start; }
+
+/* completed case / project */
+.done-card { border-color: color-mix(in srgb, var(--jade) 45%, var(--line)); background: color-mix(in srgb, var(--jade-soft) 45%, var(--panel)); }
+.done-card .pre { margin-top: 10px; }
+.done-tick { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--jade); color: var(--on-jade); font-size: 13px; font-weight: 700; }

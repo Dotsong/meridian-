@@ -251,7 +251,8 @@ CREATE INDEX IF NOT EXISTS ix_payments_client ON payments(client_id);
 WRITABLE = {
     "clients": ["name", "kind", "email", "phone", "dob", "address", "emergency_contact", "notes"],
     "projects": ["title", "kind", "status", "priority", "client_id", "owner", "start_date",
-                 "due_date", "budget", "description", "goals", "pattern_ids", "icd10"],
+                 "due_date", "budget", "description", "goals", "pattern_ids", "icd10",
+                 "completed_at", "outcome"],
     "tasks": ["project_id", "title", "status", "assignee", "due_date", "sort"],
     "entries": ["project_id", "kind", "date", "summary", "chief_complaint", "tongue", "pulse",
                 "diagnosis", "points", "herbs", "techniques", "response", "next_steps", "measures"],
@@ -338,7 +339,8 @@ def init_db():
     cols = {r["name"] for r in con.execute("PRAGMA table_info(points)")}
     if "hanzi" not in cols:
         con.execute("ALTER TABLE points ADD COLUMN hanzi TEXT")
-    for table, col in (("invoices", "dx"), ("projects", "icd10"), ("entries", "measures")):
+    for table, col in (("invoices", "dx"), ("projects", "icd10"), ("entries", "measures"),
+                       ("projects", "completed_at"), ("projects", "outcome")):
         if col not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     os.makedirs(IMAGE_DIR, exist_ok=True)
@@ -1112,6 +1114,10 @@ class Handler(BaseHTTPRequestHandler):
                 sets = ",".join(f"{c}=?" for c in data)
                 if table == "projects":
                     sets += ",updated_at=datetime('now','localtime')"
+                    # keep the completion date in step with the status (board drags, the Edit form...)
+                    if "status" in data and "completed_at" not in data:
+                        sets += (",completed_at=COALESCE(completed_at, date('now','localtime'))"
+                                 if data["status"] == "done" else ",completed_at=NULL")
                 con.execute(f"UPDATE {table} SET {sets} WHERE id=?", list(data.values()) + [rid])
             row = con.execute(f"SELECT * FROM {table} WHERE id=?", (rid,)).fetchone()
             if not row:
