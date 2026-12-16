@@ -4,7 +4,7 @@
    their own copy of the fictional demo database, kept in this browser only. */
 importScripts("/vendor/sql-wasm.js");
 
-const DEMO_VERSION = "14802296506a";
+const DEMO_VERSION = "1ddbbd8b8339";
 const IDB_NAME = "meridiandesk-demo", IDB_STORE = "kv";
 
 self.addEventListener("install", () => self.skipWaiting());
