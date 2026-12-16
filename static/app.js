@@ -167,6 +167,7 @@ async function route() {
       case "clients": parts[1] ? await clientDetail(+parts[1]) : await clientsView(); break;
       case "library": await libraryView(parts[1] || "points", parts[2] ? +parts[2] : null); break;
       case "schedule": await scheduleView(parts); break;
+      case "today": await todayPatientsView(parts[1]); break;
       case "billing":
         if (parts[1] === "superbill" && parts[2]) await superbillView(parts);
         else if (parts[1] === "account" && parts[2]) await billingAccountView(+parts[2]);

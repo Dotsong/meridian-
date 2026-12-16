@@ -734,6 +734,61 @@ function periodSummary(body, span, from, to, list, S, st) {
   $$("tr[data-month]", body).forEach((r) => r.onclick = () => location.hash = `#/schedule/summary/month/${r.dataset.month}`);
 }
 
+/* ---------------- today's patients: quick access to the cases of the people booked today ---------------- */
+const TODAY = { date: null };
+async function todayPatientsView(dateArg) {
+  const T = today();
+  const date = TODAY.date = dateArg && /^\d{4}-\d{2}-\d{2}$/.test(dateArg) ? dateArg : T;
+  const [list, clients, projects, settings] = await Promise.all([api(`appointments?from=${date}&to=${addDaysISO(date, 1)}&limit=1000`), api("clients?limit=5000"),
+    api("projects?kind=patient_case&limit=5000"), api("settings")]);
+  SCH.S = SCH.S || schedSettings(settings);
+  const cBy = Object.fromEntries(clients.map((c) => [c.id, c]));
+  const pBy = Object.fromEntries(projects.map((p) => [p.id, p]));
+  const openCase = (cid) => projects.filter((p) => p.client_id === cid && !["done", "cancelled"].includes(p.status))
+    .sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""))[0];
+  const appts = list.filter((a) => a.client_id && a.start && !["cancelled", "waiting"].includes(a.status)).sort((a, b) => a.start.localeCompare(b.start));
+  // safety flags from each patient's intake forms
+  const flagsBy = {};
+  await Promise.all([...new Set(appts.map((a) => a.client_id))].map(async (cid) => {
+    const its = await api(`intakes?client_id=${cid}`).catch(() => []);
+    flagsBy[cid] = [...new Set(its.flatMap((it) => { try { return splitList(JSON.parse(it.data || "{}").safety_flags); } catch (e) { return []; } }))];
+  }));
+  const now = nowDT(), isToday = date === T;
+  const nextId = isToday ? (appts.find((a) => apptEnd(a) > now && !["completed", "no_show", "checked_in"].includes(a.status)) || {}).id : null;
+  const done = appts.filter((a) => a.status === "completed").length, inRoom = appts.filter((a) => a.status === "checked_in").length;
+  const card = (a) => {
+    const c = cBy[a.client_id] || { name: "Deleted patient" }, cs = (a.project_id && pBy[a.project_id]) || openCase(a.client_id), flags = flagsBy[a.client_id] || [];
+    const act = [];
+    if (["scheduled", "confirmed"].includes(a.status)) act.push(`<button class="btn sm primary" data-tp-st="checked_in" data-id="${a.id}">Check in</button>`);
+    if (a.status === "checked_in") act.push(`<button class="btn sm primary" data-tp-st="completed" data-id="${a.id}">✓ Complete visit</button>`);
+    if (cs) {
+      act.push(`<a class="btn sm jade" href="#/projects/${cs.id}">Open case</a>`);
+      if (can.notes()) act.push(`<button class="btn sm" data-tp-tx="${cs.id}">+ Treatment</button>`);
+    } else act.push(`<button class="btn sm" data-tp-new="${a.client_id}">Start a case</button>`);
+    act.push(`<a class="btn sm ghost" href="#/clients/${a.client_id}">Patient record</a>`);
+    return `<div class="card tp-card st-${a.status} ${a.id === nextId ? "tp-next" : ""}">
+      <div class="tp-time"><b>${fmtT(a.start)}</b><span>${fmtT(apptEnd(a))}</span>${a.id === nextId ? `<em>Next</em>` : ""}</div>
+      <div class="tp-body">
+        <div class="row"><a class="tp-name" href="#/clients/${a.client_id}">${h(c.name)}</a>${stPill(a.status)}<span class="small muted"><span class="kdot k-${a.kind}"></span> ${h(typeLabel(a.kind))} · ${fmtDur(a.duration || 60)}${a.room ? ` · ${h(a.room)}` : ""}</span></div>
+        <div class="tp-case">${cs ? `<a href="#/projects/${cs.id}"><b>${h(cs.title)}</b></a> ${pill("status", cs.status)} <span class="small muted">${cs.last_entry ? `Last treatment ${fmtDate(cs.last_entry)}` : "No treatments yet"}</span>` : `<span class="muted">No open case for this patient.</span>`}</div>
+        ${flags.length ? `<div class="tp-flags">${flags.map((f) => `<span class="pill urgent">⚠ ${h(f)}</span>`).join("")}</div>` : ""}
+        ${a.notes ? `<div class="small muted">${h(a.notes)}</div>` : ""}
+        <div class="row tp-act no-print">${act.join("")}</div>
+      </div></div>`;
+  };
+  view().innerHTML = `<div class="page-head"><div><h1>Today's patients</h1><p>${fmtDay(date, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}${isToday ? "" : ` · <a href="#/today/${T}">Back to today</a>`}</p></div>
+    <div class="row no-print"><button class="btn sm ghost" id="tp-prev" aria-label="Previous day">‹</button><button class="btn sm" id="tp-today">Today</button><button class="btn sm ghost" id="tp-next" aria-label="Next day">›</button><a class="btn" href="#/schedule/calendar">Schedule</a></div></div>
+    ${appts.length ? `<p class="small muted">${appts.length} patient${appts.length === 1 ? "" : "s"}${done ? ` · ${done} seen` : ""}${inRoom ? ` · ${inRoom} checked in` : ""}</p>
+      <div class="tp-list">${appts.map(card).join("")}</div>` : `<div class="card"><div class="empty">No patients booked ${isToday ? "today" : "on this day"}.</div></div>`}`;
+  const go = (d) => { location.hash = `#/today/${d}`; };
+  $("#tp-prev").onclick = () => go(addDaysISO(date, -1));
+  $("#tp-next").onclick = () => go(addDaysISO(date, 1));
+  $("#tp-today").onclick = () => go(T);
+  $$("[data-tp-st]").forEach((b) => b.onclick = async () => { await setStatus(list.find((a) => a.id === +b.dataset.id), b.dataset.tpSt); route(); });
+  $$("[data-tp-tx]").forEach((b) => b.onclick = () => { PENDING_ENTRY = { date }; location.hash = `#/projects/${b.dataset.tpTx}/log`; });
+  $$("[data-tp-new]").forEach((b) => b.onclick = () => { const c = cBy[+b.dataset.tpNew]; newProject({ kind: "patient_case", client_id: String(c.id), title: `${c.name} - ` }); });
+}
+
 /* ---------------- dashboard + patient record helpers ---------------- */
 async function todayScheduleCard(el) {
   const T = today();
