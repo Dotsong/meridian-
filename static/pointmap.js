@@ -176,3 +176,114 @@ function pointsBodyMap(codes) {
   };
   return `<div class="pm-bodies">${view("F")}${view("B")}</div>`;
 }
+
+/* ---------------- treatment points: animated body map on each treatment note + full-screen viewer ----------------
+   Sides: on the front view the patient's left is the viewer's right; on the back view it's the viewer's left. */
+function txPointDots(sel) {
+  const out = [];
+  sel.forEach(({ code, side }, i) => {
+    const p = PM.coords[pmKey(code)];
+    if (!p) return;
+    const mid = Math.abs(p.x - 100) < 2.5;
+    const hi = Math.max(p.x, 200 - p.x), lo = Math.min(p.x, 200 - p.x);
+    const leftHigh = p.v === "F"; // where the patient's left side sits
+    const xs = mid ? [p.x] : side === "L" ? [leftHigh ? hi : lo] : side === "R" ? [leftHigh ? lo : hi] : [hi, lo];
+    xs.forEach((x, k) => out.push({ code, side, i, v: p.v, x, y: p.y, label: k === 0 }));
+  });
+  return out;
+}
+function txBodySvg(sel, v, { cur = -1, big = false } = {}) {
+  const dots = txPointDots(sel).filter((d) => d.v === v);
+  const chans = [...new Set(sel.map((s) => pmChannelOf(pmKey(s.code))).filter((c) => !["EX", "ANMIAN"].includes(c)))];
+  const fs = big ? 9 : 10;
+  return `<svg class="tx-svg" viewBox="-6 -2 212 436" role="img" aria-label="${v === "F" ? "Front" : "Back"} view with the points used">
+    ${pmFigure(v)}
+    ${chans.map((c) => { const d = pmChannelPath(c, v); return d ? `<path class="pm-channel tx-chan" pathLength="1" d="${d}"/>` : ""; }).join("")}
+    <text class="tx-side" x="4" y="16">${v === "F" ? "R" : "L"}</text><text class="tx-side" x="196" y="16" text-anchor="end">${v === "F" ? "L" : "R"}</text>
+    ${dots.map((d) => {
+      const on = cur === d.i, dim = cur >= 0 && !on, right = d.x >= 100;
+      return `<g class="tx-dot ${on ? "on" : ""} ${dim ? "dim" : ""}" data-pt="${d.i}" style="--i:${d.i}" tabindex="0" role="button" aria-label="${h(d.code)}">
+        <circle class="pm-pulse" cx="${d.x}" cy="${d.y}" r="${on ? 4.2 : 3.2}"/>
+        <circle class="pm-main" cx="${d.x}" cy="${d.y}" r="${on ? 4.6 : 3.4}"/>
+        <circle class="tx-hit" cx="${d.x}" cy="${d.y}" r="9"/>
+        ${d.label || on ? `<text class="pm-lab main" x="${d.x + (right ? 6 : -6)}" y="${d.y + 3}" text-anchor="${right ? "start" : "end"}" style="font-size:${on ? fs + 2 : fs}px;stroke-width:2.2px">${h(d.code)}</text>` : ""}</g>`;
+    }).join("")}
+  </svg>`;
+}
+function txBodies(sel, opts = {}) {
+  const has = (v) => txPointDots(sel).some((d) => d.v === v);
+  const views = ["F", "B"].filter(has);
+  return `<div class="tx-bodies">${views.map((v) => `<figure class="tx-body">${txBodySvg(sel, v, opts)}<figcaption>${v === "F" ? "Front" : "Back"}</figcaption></figure>`).join("")}</div>`;
+}
+/* Shown inside a saved treatment note */
+function treatmentPointsHtml(e) {
+  const sel = parsePointSelection(e.points || "");
+  if (!sel.some((s) => PM.coords[pmKey(s.code)])) return "";
+  TXV.byEntry[e.id] = sel;
+  return `<div class="tx-points" data-tx-entry="${e.id}">${txBodies(sel)}
+    <div class="tx-points-bar no-print"><span class="small muted">Tap a point to see it up close.</span><button type="button" class="btn sm" data-tx-full>⛶ Full screen</button></div></div>`;
+}
+const TXV = { byEntry: {} };
+document.addEventListener("click", (ev) => {
+  const box = ev.target.closest("[data-tx-entry]");
+  if (!box || ev.target.closest(".txv")) return;
+  const sel = TXV.byEntry[box.dataset.txEntry];
+  if (!sel) return;
+  const dot = ev.target.closest("[data-pt]");
+  if (dot) { ev.preventDefault(); openPointViewer(sel, +dot.dataset.pt, box.dataset.txEntry); }
+  else if (ev.target.closest("[data-tx-full]")) openPointViewer(sel, -1, box.dataset.txEntry);
+});
+document.addEventListener("keydown", (ev) => {
+  const dot = ev.target.closest && ev.target.closest("[data-tx-entry] [data-pt]");
+  if (dot && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); dot.dispatchEvent(new MouseEvent("click", { bubbles: true })); }
+});
+
+/* Full-screen viewer for showing a patient their points. cur = -1 shows the whole-body overview. */
+function openPointViewer(sel, cur = -1) {
+  document.querySelector(".txv")?.remove();
+  const el = document.createElement("div");
+  el.className = "txv"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Treatment points");
+  document.body.appendChild(el);
+  let timer = null;
+  const known = sel.map((s) => ({ ...s, pt: LIB.pointByCode && LIB.pointByCode[pmKey(s.code)] }));
+  const render = () => {
+    const s = known[cur];
+    const detail = s ? `<div class="txv-detail">
+        <div class="txv-head"><span class="txv-code">${h(s.code)}</span>${s.pt ? `<span class="txv-name"><b>${h(s.pt.pinyin)}</b> ${h(s.pt.english || "")}</span>` : ""}<span class="pill">${h(SIDE_LABEL[s.side] || "both sides")}</span></div>
+        <div class="txv-media">${s.pt?.hanzi ? calligraphy(s.pt.hanzi, s.pt.pinyin, s.pt.english) : ""}${pointDiagram(s.code)}</div>
+        ${s.pt ? `<dl class="kv txv-kv">${[["Location", s.pt.location], ["Actions", s.pt.actions], ["Needling", s.pt.needling], ["Cautions", s.pt.cautions]].filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${nl(v)}</dd>`).join("")}</dl>` : `<p class="muted">This point isn't in your library yet.</p>`}
+      </div>` : `<div class="txv-detail txv-intro"><h2>Today's points</h2><p class="muted">${known.length} point${known.length === 1 ? "" : "s"}. Tap one on the body or below to see where it is and what it does.</p>
+        <div class="txv-list">${known.map((k, i) => `<button class="txv-li" data-go="${i}"><b>${h(k.code)}</b>${k.pt ? ` ${h(k.pt.pinyin)}<small>${h(k.pt.english || "")}</small>` : ""}</button>`).join("")}</div></div>`;
+    el.innerHTML = `<div class="txv-top"><b>Treatment points</b><span class="grow"></span>
+        <button class="btn sm" data-play>${timer ? "❚❚ Pause" : "▶ Play"}</button><button class="btn sm" data-ov ${cur < 0 ? "disabled" : ""}>Overview</button><button class="btn sm" data-x aria-label="Close">✕ Close</button></div>
+      <div class="txv-main"><div class="txv-map">${txBodies(known, { cur, big: true })}</div>${detail}</div>
+      <div class="txv-strip"><button class="btn ghost" data-prev aria-label="Previous point">‹</button>
+        ${known.map((k, i) => `<button class="txv-chip ${i === cur ? "on" : ""}" data-go="${i}">${h(k.code)}${k.side !== "B" ? ` <small>${k.side}</small>` : ""}</button>`).join("")}
+        <button class="btn ghost" data-next aria-label="Next point">›</button></div>`;
+  };
+  const go = (i) => { cur = (i + known.length) % known.length; render(); };
+  const stop = () => { clearInterval(timer); timer = null; };
+  const close = () => {
+    stop(); el.remove(); document.removeEventListener("keydown", onKey); window.removeEventListener("hashchange", close);
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape") close();
+    else if (ev.key === "ArrowRight") { stop(); go(cur + 1); }
+    else if (ev.key === "ArrowLeft") { stop(); go(cur < 0 ? known.length - 1 : cur - 1); }
+  };
+  el.addEventListener("click", (ev) => {
+    const t = ev.target;
+    if (t.closest("[data-x]")) return close();
+    if (t.closest("[data-play]")) { if (timer) stop(); else { timer = setInterval(() => go(cur + 1), 6000); go(cur + 1); } return render(); }
+    if (t.closest("[data-ov]")) { stop(); cur = -1; return render(); }
+    if (t.closest("[data-prev]")) { stop(); return go(cur < 0 ? known.length - 1 : cur - 1); }
+    if (t.closest("[data-next]")) { stop(); return go(cur + 1); }
+    const g = t.closest("[data-go],[data-pt]");
+    if (g) { stop(); go(+(g.dataset.go ?? g.dataset.pt)); }
+  });
+  document.addEventListener("keydown", onKey);
+  window.addEventListener("hashchange", close);
+  render();
+  if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+}

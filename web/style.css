@@ -1093,3 +1093,60 @@ body.locked { overflow: hidden; }
 .tp-flags .pill { background: var(--warn-soft); color: var(--warn); }
 .tp-act { flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 @media (max-width: 700px) { .tp-card { flex-direction: column; gap: 6px; } .tp-time { flex-direction: row; gap: 8px; align-items: baseline; } }
+
+/* Treatment points: body map on each treatment note + full-screen viewer */
+.tx-points { margin: 10px 0 4px; padding: 10px 10px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.tx-bodies { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.tx-body { margin: 0; text-align: center; }
+.tx-body svg { width: 190px; height: auto; display: block; }
+.tx-body figcaption { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
+.tx-points-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+.tx-side { font: 600 11px var(--sans); fill: var(--ink-3); }
+.tx-chan { opacity: .35; stroke-width: 1.3; }
+.tx-dot { cursor: pointer; outline: none; }
+.tx-dot .tx-hit { fill: transparent; }
+.tx-dot:hover .pm-main, .tx-dot:focus-visible .pm-main { fill: var(--jade); }
+.tx-dot.dim { opacity: .35; }
+.tx-dot.dim .pm-pulse { display: none; }
+.tx-dot.on .pm-main { stroke-width: 1.2; }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes tx-pop { 0% { transform: scale(0); opacity: 0; } 70% { transform: scale(1.25); opacity: 1; } 100% { transform: scale(1); } }
+  @keyframes tx-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+  @keyframes tx-in { from { opacity: 0; transform: translateX(18px); } }
+  .tx-dot { transform-box: fill-box; transform-origin: center; animation: tx-pop 520ms var(--spring, ease-out) backwards; animation-delay: calc(var(--i) * 110ms + 200ms); }
+  .tx-chan { stroke-dasharray: 1; animation: tx-draw 1.2s var(--ease, ease-out) backwards; }
+  .tx-dot .pm-pulse { animation-delay: calc(var(--i) * 220ms); }
+  .txv-detail { animation: tx-in 360ms var(--ease, ease-out); }
+  .txv { animation: fade 200ms ease-out; }
+}
+/* full-screen viewer */
+.txv { position: fixed; inset: 0; z-index: 80; background: var(--paper); color: var(--ink); display: flex; flex-direction: column; padding: 14px 22px 16px; gap: 12px; overflow: hidden; }
+.txv-top { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.txv-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 24px; }
+.txv-map { min-height: 0; display: flex; align-items: center; justify-content: center; }
+.txv-map .tx-bodies { height: 100%; flex-wrap: nowrap; align-items: stretch; }
+.txv-map .tx-body { height: 100%; display: flex; flex-direction: column; }
+.txv-map .tx-body svg { width: auto; height: calc(100% - 18px); max-width: 100%; }
+.txv-detail { overflow-y: auto; min-height: 0; padding-right: 6px; }
+.txv-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
+.txv-code { font: 700 34px var(--serif); color: var(--accent); }
+.txv-name { font-size: 20px; } .txv-name b { font-weight: 700; }
+.txv-media { display: flex; gap: 14px; flex-wrap: wrap; align-items: stretch; margin-bottom: 12px; }
+.txv-media .pm-figure { flex: 1 1 380px; }
+.txv-media .pm-zoom { max-width: 420px; }
+.txv-kv { font-size: 15px; }
+.txv-intro h2 { margin-top: 4px; }
+.txv-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.txv-li { text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; font: inherit; color: inherit; }
+.txv-li:hover { border-color: var(--accent); }
+.txv-li b { color: var(--accent); } .txv-li small { display: block; color: var(--ink-3); }
+.txv-strip { display: flex; gap: 6px; align-items: center; justify-content: center; flex-wrap: wrap; }
+.txv-chip { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px; padding: 6px 14px; font: 600 14px var(--sans); cursor: pointer; }
+.txv-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.txv-chip small { opacity: .75; font-weight: 500; }
+@media (max-width: 900px) {
+  .txv { overflow-y: auto; }
+  .txv-main { grid-template-columns: 1fr; }
+  .txv-map { height: 52vh; }
+}
+@media print { .tx-points-bar { display: none; } .tx-dot, .tx-chan { animation: none !important; } }

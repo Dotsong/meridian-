@@ -519,7 +519,7 @@ function entryHtml(e) {
     + [["Techniques", e.techniques], ["Response", e.response], ["Next steps", e.next_steps]].filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${nl(v)}</dd>`).join("")
     + (() => { const ms = Object.entries(safeJson(e.measures, {})); return ms.length ? `<dt>Measures</dt><dd>${ms.map(([k, v]) => `<span class="ms-pill">${h(k.replace(" (0-10)", ""))} <b>${h(String(v))}</b>${/0-10/.test(k) ? "/10" : ""}</span>`).join(" ")}</dd>` : ""; })();
   return `<div class="entry ${h(e.kind)}"><div class="when">${fmtDate(e.date)} · ${h(cap(e.kind))}</div>
-    ${e.summary ? `<div class="pre"><b>${nl(e.summary)}</b></div>` : ""}${rows ? `<dl class="kv">${rows}</dl>` : ""}</div>`;
+    ${e.summary ? `<div class="pre"><b>${nl(e.summary)}</b></div>` : ""}${rows ? `<dl class="kv">${rows}</dl>` : ""}${e.kind === "treatment" && e.points && e.id ? treatmentPointsHtml(e) : ""}</div>`;
 }
 const cap = (s) => (s || "").replace(/^./, (c) => c.toUpperCase());
 
