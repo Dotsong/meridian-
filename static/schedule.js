@@ -189,7 +189,8 @@ async function handleDrop(p, t) {
   let body;
   if (t.kind === "waiting") { if (a.status === "waiting") return; body = { status: "waiting", start: "", end: "" }; }
   else if (t.kind === "mday") {
-    if (!a.start) return apptEditor({ ...a, date: t.date });
+    // a waiting-list item dropped on a day: open the editor ready to book it (scheduled, first free time)
+    if (!a.start) return apptEditor({ ...a, status: "scheduled", date: t.date, fromWaiting: true });
     const start = `${t.date}T${a.start.slice(11, 16)}`;
     body = { start, end: addMinDT(start, a.duration || 60) };
   } else {
@@ -533,7 +534,7 @@ async function apptEditor(v0 = {}) {
       const body = { kind: v.kind, client_id: v.client_id || "", project_id: v.project_id || "", title: v.title, start, end: start ? addMinDT(start, dur) : "", duration: dur, room: v.room || "", status: v.status, notes: v.notes };
       if (editing) await api(`appointments/${v0.id}`, { method: "PUT", body }); else await api("appointments", { method: "POST", body });
       toast(editing ? "Appointment saved" : "Appointment booked");
-      if (start && !editing) SCH.date = v.date;
+      if (start && (!editing || v0.fromWaiting)) SCH.date = v.date;
       route();
     } });
   const f = m.form;
@@ -558,7 +559,7 @@ async function apptEditor(v0 = {}) {
   ["date", "time", "duration", "status"].forEach((k) => f[k].addEventListener("change", clash));
   if (f.room) f.room.addEventListener("change", clash);
   // a patient dropped on a month day: suggest the first free slot
-  if (!time0 && v0.date && !editing) {
+  if (!time0 && v0.date && (!editing || v0.fromWaiting)) {
     const dayAppts = (SCH.data?.appts || []).filter((a) => a.start?.startsWith(v0.date) && !["cancelled", "no_show"].includes(a.status));
     const need = +f.duration.value;
     for (let mm = S.open; mm + need <= S.close; mm += S.slot) {
